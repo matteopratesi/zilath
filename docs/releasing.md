@@ -239,10 +239,14 @@ available everywhere and `GPG_TTY` is what this file assumes.
    ./gradlew centralBundle
    ```
 
-   The result is `build/central/zilath-central-bundle.zip`, containing the four library
-   modules — `verifier-core`, `verifier-openid4vp`, `verifier-trust-itwallet`,
-   `verifier-spring-boot-starter` — each with its jar, sources jar, Dokka javadoc jar, POM,
-   signatures and checksums. The demo applications are not published.
+   The result is `build/central/zilath-central-bundle.zip`, containing every module in
+   `publishedModules` (`gradle/publishing.gradle.kts`), each with its jar, sources jar, Dokka
+   javadoc jar, POM, signatures and checksums. The demo applications are not published.
+
+   That list can be longer than the release: a module is added to it as soon as it exists,
+   so that every build checks its POM and its published runtime classpath, and it ships only
+   once "What gets published" below says yes. Until then the next step refuses the bundle.
+   To release without such a module, take it out of `publishedModules` for that release.
 
    The staging tree is emptied first, automatically. It has to be: it survives between
    builds, so a bundle built on top of it would otherwise carry artifacts from an earlier
@@ -255,14 +259,18 @@ available everywhere and `GPG_TTY` is what this file assumes.
    ./scripts/verify-bundle.sh 0.5.0     # the version you are releasing
    ```
 
-   It checks three things and **exits non-zero** if any fails, because a check that only
+   It checks four things and **exits non-zero** if any fails, because a check that only
    prints its findings is one that eventually gets scrolled past:
 
    - every artifact belongs to the version being released — asserted positively against the
      expected version, not by excluding one old version somebody remembered;
    - every artifact has its `.asc`, `.md5` and `.sha1`, derived from the bundle itself so a
      new artifact type is covered without editing the script;
-   - nothing from `demo-checkout` or the test fixtures got in.
+   - nothing from `demo-checkout` or the test fixtures got in;
+   - the bundle holds exactly the modules marked "yes" under "What gets published", no more
+     and no fewer. The script carries the same list (`EXPECTED_MODULES`), and the two change
+     together: shipping a module for the first time means editing both, which is the
+     decision to ship it.
 
    On a bundle that is fine it prints one line. On a bundle that is not, it prints what is
    wrong and refuses — and nothing it reports is fixable after an upload. To eyeball the
@@ -332,6 +340,7 @@ available everywhere and `GPG_TTY` is what this file assumes.
 | `verifier-openid4vp` | yes — without its test fixtures, the store contract test among them |
 | `verifier-trust-itwallet` | yes |
 | `verifier-spring-boot-starter` | yes |
+| `verifier-mdoc` | not yet — built and checked with every build, released only when this row and `EXPECTED_MODULES` in `scripts/verify-bundle.sh` say so |
 | `demo-checkout` | no — an application, not an artifact to depend on |
 
 The test fixtures of `verifier-core` are deliberately excluded: they were written for our own
