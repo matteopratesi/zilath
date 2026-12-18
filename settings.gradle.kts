@@ -20,6 +20,7 @@ include(
     "verifier-core",
     "verifier-openid4vp",
     "verifier-trust-itwallet",
+    "verifier-mdoc",
     "verifier-spring-boot-starter",
     "demo-checkout",
 )

@@ -8,6 +8,15 @@ Until 1.0.0 the public API may change between minor versions. Anything that chan
 verifier accepts or rejects is called out explicitly, because that is the kind of change
 that can silently let something through.
 
+## [Unreleased]
+
+### Added
+
+- `verifier-mdoc`, a new module for ISO/IEC 18013-5 mdoc verification: so far only its build
+  skeleton, with Multipaz 0.103.0 as the one new dependency and the OpenID4VP session
+  transcript. **Not released**: it verifies nothing yet and is not part of any published
+  version.
+
 ## [0.5.0] — 2026-10-16
 
 IT-Wallet 1.4.7 as the target, and the signature algorithms and key sizes it asks for.

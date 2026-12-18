@@ -18,6 +18,8 @@ nimbusJoseJwt = "10.3"
 eudiSdJwt = "0.13.1"
 zxing = "3.5.4"
 bouncycastle = "1.85"
+# Pinned at 0.x on purpose: bumped by hand, in a pull request of its own, with the advisories read.
+multipaz = "0.103.0"
 kotlinxCoroutines = "1.11.0"
 kotlinxSerialization = "1.11.0"
 junit = "5.14.4"
@@ -32,11 +34,16 @@ nimbus-jose-jwt = { module = "com.nimbusds:nimbus-jose-jwt", version.ref = "nimb
 eudi-sdjwt = { module = "eu.europa.ec.eudi:eudi-lib-jvm-sdjwt-kt", version.ref = "eudiSdJwt" }
 # eudi-lib-jvm-openid4vp-kt: added in M0.3 as testImplementation (wallet simulator);
 # artifact coordinates to be confirmed at that point (not found on Central on 2026-08-24).
+# The JVM artifact, not the multiplatform root: Maven reads only the POM, and the root's POM neither
+# depends on the JVM jar nor leaves out its Android-only dependencies.
+multipaz-jvm = { module = "org.multipaz:multipaz-jvm", version.ref = "multipaz" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 bcpkix = { module = "org.bouncycastle:bcpkix-jdk18on", version.ref = "bouncycastle" }
 kotlin-reflect = { module = "org.jetbrains.kotlin:kotlin-reflect", version.ref = "kotlin" }
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinxCoroutines" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
+kotlinx-coroutines-core-jvm = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm", version.ref = "kotlinxCoroutines" }
+kotlinx-serialization-json-jvm = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json-jvm", version.ref = "kotlinxSerialization" }
 spring-boot-starter-web = { module = "org.springframework.boot:spring-boot-starter-web", version.ref = "springBoot" }
 spring-boot-starter-test = { module = "org.springframework.boot:spring-boot-starter-test", version.ref = "springBoot" }
 spring-boot-starter-webmvc-test = { module = "org.springframework.boot:spring-boot-starter-webmvc-test", version.ref = "springBoot" }

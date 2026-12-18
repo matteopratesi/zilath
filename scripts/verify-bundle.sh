@@ -13,6 +13,13 @@ set -euo pipefail
 VERSION="${1:-}"
 BUNDLE="${2:-build/central/zilath-central-bundle.zip}"
 
+# The modules a release ships: the "yes" rows of "What gets published" in docs/releasing.md,
+# and the two move together. The build publishes every module in publishedModules
+# (gradle/publishing.gradle.kts), including one that is built and checked but not yet meant
+# for release; listing the released ones here, separately, is what makes shipping a module a
+# decision of its own rather than a side effect of adding it to the build.
+EXPECTED_MODULES="verifier-core verifier-openid4vp verifier-trust-itwallet verifier-spring-boot-starter"
+
 if [ -z "$VERSION" ]; then
     echo "usage: $0 <version> [bundle.zip]" >&2
     echo "  e.g. $0 0.2.0" >&2
@@ -65,6 +72,24 @@ done <<EOF
 $(printf '%s\n' "$FILES" | grep -E 'demo-checkout|test-fixtures' || true)
 EOF
 
+# 4. Exactly the modules meant for release: none missing, none extra. A module that is in the
+#    build but not in EXPECTED_MODULES stops the upload here instead of becoming part of an
+#    immutable version nobody decided to ship.
+echo "4. exactly the released modules: $EXPECTED_MODULES"
+PRESENT=$(printf '%s\n' "$DEPLOYABLE" | sed -n 's#^dev/zilath/\([^/]*\)/.*#\1#p' | sort -u)
+for m in $EXPECTED_MODULES; do
+    printf '%s\n' "$PRESENT" | grep -qxF "$m" || note "missing module: $m"
+done
+while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    case " $EXPECTED_MODULES " in
+        *" $m "*) ;;
+        *) note "module not meant for release: $m (see \"What gets published\" in docs/releasing.md)" ;;
+    esac
+done <<EOF
+$PRESENT
+EOF
+
 echo
 COUNT=$(printf '%s\n' "$DEPLOYABLE" | grep -c . || true)
 
@@ -73,7 +98,7 @@ COUNT=$(printf '%s\n' "$DEPLOYABLE" | grep -c . || true)
 [ "$COUNT" -gt 0 ] || note "the bundle contains no deployable artifact at all"
 
 if [ "$problems" -eq 0 ]; then
-    echo "OK — $COUNT artifacts, all of $VERSION, all signed and checksummed."
+    echo "OK — $COUNT artifacts, all of $VERSION, all signed and checksummed, from the released modules only."
     exit 0
 fi
 echo "$problems problem(s). Do not upload: nothing above is fixable after the fact."
