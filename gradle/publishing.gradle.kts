@@ -1,5 +1,5 @@
 /*
- * Maven Central publishing for the four library modules.
+ * Maven Central publishing for the five library modules.
  *
  * Applied from the root build. Everything here produces artifacts LOCALLY, into a single
  * staging tree under the root build directory; nothing is uploaded by Gradle. Uploading is
@@ -13,6 +13,7 @@ val publishedModules =
         "verifier-core",
         "verifier-openid4vp",
         "verifier-trust-itwallet",
+        "verifier-mdoc",
         "verifier-spring-boot-starter",
     )
 
@@ -28,6 +29,9 @@ val moduleDescriptions =
         "verifier-trust-itwallet" to
             "OpenID Federation trust evaluation for the IT-Wallet profile: trust chain " +
             "validation, entity configuration and metadata_policy resolution.",
+        "verifier-mdoc" to
+            "ISO/IEC 18013-5 mdoc verification for OpenID4VP relying parties: DeviceResponse " +
+            "signatures, device binding and X.509 issuer trust.",
         "verifier-spring-boot-starter" to
             "Spring Boot auto-configuration for Zilath: wires the relying-party flow and " +
             "exposes the wallet-facing endpoints from properties.",
@@ -47,14 +51,17 @@ val moduleAutomaticNames =
         "verifier-core" to "dev.zilath.verifier.core",
         "verifier-openid4vp" to "dev.zilath.verifier.openid4vp",
         "verifier-trust-itwallet" to "dev.zilath.verifier.trust",
+        "verifier-mdoc" to "dev.zilath.verifier.mdoc",
         "verifier-spring-boot-starter" to "dev.zilath.verifier.spring",
     )
 
 /**
  * Dependency groups no published module may carry at runtime. `io.ktor` arrives with the EUDI
- * SD-JWT library for HTTP helpers Zilath never uses (see verifier-core/build.gradle.kts).
+ * SD-JWT library and with Multipaz, for HTTP helpers Zilath never uses; `com.android.keyattestation`
+ * and `androidx` arrive with Multipaz and are not on Maven Central at all (see
+ * verifier-core/build.gradle.kts and verifier-mdoc/build.gradle.kts).
  */
-val bannedRuntimeGroups = listOf("io.ktor")
+val bannedRuntimeGroups = listOf("io.ktor", "com.android.keyattestation", "androidx")
 
 /** Where every module stages its artifacts, so one bundle can carry them all. */
 val stagingDir = rootProject.layout.buildDirectory.dir("staging-deploy")

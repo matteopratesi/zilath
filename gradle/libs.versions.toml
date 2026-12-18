@@ -18,6 +18,8 @@ nimbusJoseJwt = "10.3"
 eudiSdJwt = "0.13.1"
 zxing = "3.5.4"
 bouncycastle = "1.85"
+# Pinned at 0.x on purpose: bumped by hand, in a pull request of its own, with the advisories read.
+multipaz = "0.103.0"
 kotlinxCoroutines = "1.11.0"
 kotlinxSerialization = "1.11.0"
 junit = "5.14.4"
@@ -32,6 +34,7 @@ nimbus-jose-jwt = { module = "com.nimbusds:nimbus-jose-jwt", version.ref = "nimb
 eudi-sdjwt = { module = "eu.europa.ec.eudi:eudi-lib-jvm-sdjwt-kt", version.ref = "eudiSdJwt" }
 # eudi-lib-jvm-openid4vp-kt: added in M0.3 as testImplementation (wallet simulator);
 # artifact coordinates to be confirmed at that point (not found on Central on 2026-08-24).
+multipaz = { module = "org.multipaz:multipaz", version.ref = "multipaz" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 bcpkix = { module = "org.bouncycastle:bcpkix-jdk18on", version.ref = "bouncycastle" }
 kotlin-reflect = { module = "org.jetbrains.kotlin:kotlin-reflect", version.ref = "kotlin" }
