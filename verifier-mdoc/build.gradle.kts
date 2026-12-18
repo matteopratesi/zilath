@@ -11,20 +11,23 @@ kotlin {
 
 dependencies {
     api(project(":verifier-core"))
-    // Multipaz declares a ktor HTTP client (compile and runtime) and Google's key attestation
+    // The JVM artifact of Multipaz, not its multiplatform root: Maven consumers read only the POM,
+    // and the root's POM neither depends on the JVM jar nor leaves out Android-only libraries.
+    // multipaz-jvm declares a ktor HTTP client (compile and runtime) and Google's key attestation
     // library (runtime, published on Google Maven only, bringing androidx.annotation). mdoc
     // verification uses none of them. Excluded on the dependency, the exclusions are written into
     // the published POM and module metadata, so consumers need Maven Central only, and
     // checkPublishedRuntimeClasspath fails the build if any of them comes back.
-    implementation(libs.multipaz) {
+    implementation(libs.multipaz.jvm) {
         exclude(group = "io.ktor")
         exclude(group = "com.android.keyattestation")
         exclude(group = "androidx.annotation")
     }
-    // Declared directly so that Maven's nearest-wins resolution picks Zilath's versions rather
-    // than the older ones Multipaz asks for.
-    implementation(libs.kotlinx.coroutines.core)
-    implementation(libs.kotlinx.serialization.json)
+    // multipaz-jvm asks for kotlinx-coroutines-core-jvm 1.10.2 and kotlinx-serialization-json-jvm
+    // 1.9.0. Declaring the same JVM artifacts directly puts Zilath's versions one level closer, so
+    // Maven's nearest-wins resolution picks them whatever the declaration order.
+    implementation(libs.kotlinx.coroutines.core.jvm)
+    implementation(libs.kotlinx.serialization.json.jvm)
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.assertj.core)
     testRuntimeOnly(libs.junit.platform.launcher)
