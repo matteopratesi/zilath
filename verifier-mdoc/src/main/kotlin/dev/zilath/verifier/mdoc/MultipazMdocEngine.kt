@@ -21,9 +21,9 @@ import dev.zilath.verifier.core.RejectionReason
 import kotlinx.coroutines.runBlocking
 import org.multipaz.cbor.Cbor
 import org.multipaz.cbor.CborArray
-import org.multipaz.cbor.CborInt
 import org.multipaz.cbor.CborMap
 import org.multipaz.cbor.DataItem
+import org.multipaz.cbor.Nint
 import org.multipaz.cbor.Tstr
 import org.multipaz.cbor.Uint
 import org.multipaz.cose.Cose
@@ -31,6 +31,7 @@ import org.multipaz.cose.CoseSign1
 import org.multipaz.cose.toCoseLabel
 import org.multipaz.crypto.EcCurve
 import org.multipaz.crypto.EcPublicKey
+import org.multipaz.crypto.X509Cert
 import org.multipaz.mdoc.devicesigned.DeviceAuth
 import org.multipaz.mdoc.response.MdocDocument
 
@@ -54,9 +55,11 @@ internal class MultipazMdocEngine : MdocEngine {
             }
         val documentItem = singleDocumentOf(root)
         val document = runBlocking { MdocDocument.fromDataItem(documentItem) }
+        val chain = certificateChainOf(document.issuerAuth)
         return MultipazDocument(
             docType = document.docType,
-            issuerCertificateChain = certificateChainOf(document.issuerAuth),
+            issuerCertificateChain = chain.map { it.encoded.toByteArray() },
+            issuerKeyCurve = chain.firstOrNull()?.let(::curveOf),
             issuerAlgorithm = algorithmOf(document.issuerAuth),
             deviceAuthentication = deviceAuthenticationOf(documentItem, document),
         )
@@ -92,22 +95,42 @@ internal class MultipazMdocEngine : MdocEngine {
 
     /**
      * `x5chain` of [issuerAuth], read where Multipaz reads it when it verifies the signature: the
-     * protected header first, then the unprotected one.
+     * protected header first, then the unprotected one. In both at once it is refused, since the
+     * two could differ: RFC 9052 §3 has applications verify that a label does not occur in both.
      */
-    private fun certificateChainOf(issuerAuth: CoseSign1): List<ByteArray> {
+    private fun certificateChainOf(issuerAuth: CoseSign1): List<X509Cert> {
         val label = Cose.COSE_LABEL_X5CHAIN.toCoseLabel
-        val chain = issuerAuth.protectedHeaders[label] ?: issuerAuth.unprotectedHeaders[label] ?: return emptyList()
-        return chain.asX509CertChain.certificates.map { it.encoded.toByteArray() }
+        val protected = issuerAuth.protectedHeaders[label]
+        val unprotected = issuerAuth.unprotectedHeaders[label]
+        if (protected != null && unprotected != null) reject(RejectionReason.MALFORMED, MdocPhrases.CHAIN_TWICE)
+        val chain = protected ?: unprotected ?: return emptyList()
+        return chain.asX509CertChain.certificates
     }
 
     /**
-     * The COSE `alg` of the protected header, where Multipaz reads it, and only as an integer that
-     * fits an `Int`: Multipaz narrows the value it reads to an `Int`, so a wider one would reach
-     * the signature check as some other algorithm.
+     * The curve of [signer]'s key as Multipaz reads it, with the X.509 parser that later gives the
+     * key the issuer signature is checked with: a certificate that parser refuses, such as one
+     * followed by stray bytes, is refused here as well.
+     */
+    private fun curveOf(signer: X509Cert): Curve? {
+        val key =
+            try {
+                signer.publicKey
+            } catch (ignored: Exception) {
+                reject(RejectionReason.MALFORMED, MdocPhrases.ISSUER_CERTIFICATE_DOES_NOT_DECODE)
+            }
+        return (key as? EcPublicKey)?.curve?.let(CURVES::get)
+    }
+
+    /**
+     * The COSE `alg` of the protected header, where Multipaz reads it, and only as a negative
+     * integer: Multipaz reads a header value as a `Long` and narrows it to an `Int`, so a positive
+     * value past 2^63, or a wider negative one, would reach the signature check as some other
+     * algorithm.
      */
     private fun algorithmOf(signature: CoseSign1): Int? {
-        val alg = signature.protectedHeaders[Cose.COSE_LABEL_ALG.toCoseLabel] as? CborInt ?: return null
-        return alg.asNumber.takeIf { it in Int.MIN_VALUE..Int.MAX_VALUE }?.toInt()
+        val alg = signature.protectedHeaders[Cose.COSE_LABEL_ALG.toCoseLabel] as? Nint ?: return null
+        return if (alg.value <= Int.MAX_VALUE.toULong()) -alg.value.toInt() else null
     }
 
     /**
@@ -135,6 +158,7 @@ internal class MultipazMdocEngine : MdocEngine {
     private class MultipazDocument(
         override val docType: String,
         override val issuerCertificateChain: List<ByteArray>,
+        override val issuerKeyCurve: Curve?,
         override val issuerAlgorithm: Int?,
         override val deviceAuthentication: DeviceAuthentication,
     ) : UnverifiedDocument

@@ -50,7 +50,7 @@ import java.util.Base64
 import kotlin.time.Instant
 
 /** Where a test puts the issuer's `x5chain`. */
-internal enum class X5chainPlace { UNPROTECTED, PROTECTED, NONE }
+internal enum class X5chainPlace { UNPROTECTED, PROTECTED, BOTH, NONE }
 
 /** How the device authenticates a document. */
 internal enum class DeviceAuthKind { SIGNATURE, MAC, SIGNATURE_AND_MAC, NONE }
@@ -146,14 +146,16 @@ internal class TestWallet(
         x5chainValue: DataItem,
     ): DataItem {
         val x5chainHeader: Map<CoseLabel, DataItem> = mapOf(Cose.COSE_LABEL_X5CHAIN.toCoseLabel to x5chainValue)
-        val protectedX5chain = if (x5chain == X5chainPlace.PROTECTED) x5chainHeader else emptyMap()
+        val inProtected = x5chain == X5chainPlace.PROTECTED || x5chain == X5chainPlace.BOTH
+        val inUnprotected = x5chain == X5chainPlace.UNPROTECTED || x5chain == X5chainPlace.BOTH
+        val protectedX5chain = if (inProtected) x5chainHeader else emptyMap()
         return Cose
             .coseSign1Sign(
                 signingKey = issuerKey,
                 message = taggedCbor(mso.toDataItem()),
                 includeMessageInPayload = true,
                 protectedHeaders = algorithmHeader(algorithm) + protectedX5chain,
-                unprotectedHeaders = if (x5chain == X5chainPlace.UNPROTECTED) x5chainHeader else emptyMap(),
+                unprotectedHeaders = if (inUnprotected) x5chainHeader else emptyMap(),
             ).toDataItem()
     }
 

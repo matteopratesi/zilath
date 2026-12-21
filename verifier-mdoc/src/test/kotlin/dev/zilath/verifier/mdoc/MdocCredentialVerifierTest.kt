@@ -274,6 +274,9 @@ class MdocCredentialVerifierTest {
                 wallet.deviceResponse(binding, nonce, issuerAlgorithm = Tstr("ES256")),
                 // Narrowed to an Int, as Multipaz narrows it, this would read as -7.
                 wallet.deviceResponse(binding, nonce, issuerAlgorithm = (-7L - (1L shl 32)).toDataItem()),
+                // Read as a Long, as Multipaz reads it, this positive value would be -7 too.
+                wallet.deviceResponse(binding, nonce, issuerAlgorithm = Uint(ULong.MAX_VALUE - 6UL)),
+                wallet.deviceResponse(binding, nonce, issuerAlgorithm = 7.toDataItem()),
             )
         for (response in refused) {
             assertRejected(verify(response), RejectionReason.INVALID_ISSUER_SIGNATURE, MdocPhrases.ISSUER_ALGORITHM)
@@ -302,6 +305,30 @@ class MdocCredentialVerifierTest {
     }
 
     @Test
+    fun `a certificate chain in both headers is refused, since the two could differ`() {
+        assertRejected(
+            verify(wallet.deviceResponse(binding, nonce, x5chain = X5chainPlace.BOTH)),
+            RejectionReason.MALFORMED,
+            MdocPhrases.CHAIN_TWICE,
+        )
+    }
+
+    @Test
+    fun `the signer's certificate is read as Multipaz reads it, so PEM text and stray bytes are refused`() {
+        val der = wallet.issuerCertificate.encoded.toByteArray()
+        val pem =
+            "-----BEGIN CERTIFICATE-----\n" + Base64.getMimeEncoder().encodeToString(der) +
+                "\n-----END CERTIFICATE-----\n"
+        for (certificate in listOf(pem.toByteArray(), der + byteArrayOf(0x05, 0x00, 0x00))) {
+            assertRejected(
+                verify(wallet.deviceResponse(binding, nonce, x5chainValue = Bstr(certificate))),
+                RejectionReason.MALFORMED,
+                MdocPhrases.ISSUER_CERTIFICATE_DOES_NOT_DECODE,
+            )
+        }
+    }
+
+    @Test
     fun `a document with no device signature, or with a MAC, is refused`() {
         assertRejected(
             verify(wallet.deviceResponse(binding, nonce, deviceAuth = DeviceAuthKind.NONE)),
@@ -325,6 +352,7 @@ class MdocCredentialVerifierTest {
                 wallet.deviceResponse(binding, nonce, deviceAlgorithm = (-35).toDataItem()),
                 wallet.deviceResponse(binding, nonce, deviceCurve = EcCurve.P384, deviceAlgorithm = (-7).toDataItem()),
                 wallet.deviceResponse(binding, nonce, deviceAlgorithm = (-9).toDataItem()),
+                wallet.deviceResponse(binding, nonce, deviceAlgorithm = Uint(ULong.MAX_VALUE - 6UL)),
                 wallet.deviceResponse(binding, nonce, deviceAlgorithm = null),
                 wallet.deviceResponse(
                     binding,

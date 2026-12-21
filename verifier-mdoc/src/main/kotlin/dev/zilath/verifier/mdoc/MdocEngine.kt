@@ -54,7 +54,16 @@ internal interface UnverifiedDocument {
      */
     val issuerCertificateChain: List<ByteArray>
 
-    /** The COSE `alg` of `issuerAuth`'s protected header; null when it is missing or not an integer. */
+    /**
+     * The curve of the signer's key, as the engine reads the signer's certificate to check the
+     * issuer signature; null when the key is not on a curve this module knows.
+     */
+    val issuerKeyCurve: Curve?
+
+    /**
+     * The COSE `alg` of `issuerAuth`'s protected header; null when it is missing or is not a
+     * negative integer, as every algorithm this module accepts is.
+     */
     val issuerAlgorithm: Int?
 
     /** How the device authenticated the response. */

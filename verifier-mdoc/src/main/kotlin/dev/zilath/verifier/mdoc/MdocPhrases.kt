@@ -35,6 +35,7 @@ internal object MdocPhrases {
     const val NOT_ONE_PLAIN_DOCUMENT = "only a DeviceResponse with one plain document is supported"
     const val DOES_NOT_DECODE = "the DeviceResponse does not decode"
     const val NO_ISSUER_CHAIN = "the issuer signature carries no certificate chain"
+    const val CHAIN_TWICE = "the issuer signature carries its certificate chain in both headers"
     const val ISSUER_CERTIFICATE_DOES_NOT_DECODE = "the issuer certificate does not decode"
     const val ISSUER_ALGORITHM = "issuer signature algorithm is not accepted"
     const val NO_DEVICE_SIGNATURE = "the document is not bound to a device key"

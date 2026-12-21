@@ -22,9 +22,6 @@ import dev.zilath.verifier.core.RawPresentation
 import dev.zilath.verifier.core.RejectionReason
 import dev.zilath.verifier.core.VerificationContext
 import dev.zilath.verifier.core.VerificationResult
-import java.security.cert.CertificateFactory
-import java.security.cert.X509Certificate
-import java.security.interfaces.ECPublicKey
 import java.util.Base64
 
 /**
@@ -91,10 +88,8 @@ internal class MdocCredentialVerifier(
         }
 
     private fun checkAlgorithms(document: UnverifiedDocument) {
-        val signer =
-            document.issuerCertificateChain.firstOrNull()
-                ?: reject(RejectionReason.MALFORMED, MdocPhrases.NO_ISSUER_CHAIN)
-        if (!isAcceptedAlgorithm(document.issuerAlgorithm, curveOf(certificateOf(signer)))) {
+        if (document.issuerCertificateChain.isEmpty()) reject(RejectionReason.MALFORMED, MdocPhrases.NO_ISSUER_CHAIN)
+        if (!isAcceptedAlgorithm(document.issuerAlgorithm, document.issuerKeyCurve)) {
             reject(RejectionReason.INVALID_ISSUER_SIGNATURE, MdocPhrases.ISSUER_ALGORITHM)
         }
         when (val device = document.deviceAuthentication) {
@@ -106,16 +101,6 @@ internal class MdocCredentialVerifier(
                 }
         }
     }
-
-    private fun certificateOf(der: ByteArray): X509Certificate =
-        try {
-            CertificateFactory.getInstance("X.509").generateCertificate(der.inputStream()) as X509Certificate
-        } catch (ignored: Exception) {
-            reject(RejectionReason.MALFORMED, MdocPhrases.ISSUER_CERTIFICATE_DOES_NOT_DECODE)
-        }
-
-    private fun curveOf(certificate: X509Certificate): Curve? =
-        (certificate.publicKey as? ECPublicKey)?.let { Curve.forECParameterSpec(it.params) }
 
     private companion object {
         /**
