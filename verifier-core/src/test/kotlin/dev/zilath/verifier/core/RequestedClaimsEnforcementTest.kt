@@ -148,10 +148,46 @@ class RequestedClaimsEnforcementTest {
         // Half of the first option and nothing of the second.
         val givenOnly = credential(withholding("family_name", "constant_attendance_allowance"), spec)
         assertThat(verifyWith(sets, givenOnly)).isEqualTo(notSatisfied)
-        // Everything: every requested claim that is present comes back.
+        // Everything: only the first satisfied combination in the order of claim_sets comes back.
         assertThat(claimsOf(verifyWith(sets, credential(claims = spec))).keys)
-            .containsExactlyInAnyOrder("given_name", "family_name", "constant_attendance_allowance", "iss", "vct")
+            .containsExactlyInAnyOrder("given_name", "constant_attendance_allowance", "iss", "vct")
         assertThat(verifyWith(sets, credential({ false }, spec))).isEqualTo(notSatisfied)
+    }
+
+    private val allThree: DisclosableObjectSpecBuilder.() -> Unit = {
+        sdClaim("given_name", "Ada")
+        sdClaim("family_name", "Lovelace")
+        sdClaim("constant_attendance_allowance", true)
+    }
+
+    private fun threeClaims(vararg sets: List<String>) =
+        query(
+            requested("given_name", id = "g"),
+            requested("constant_attendance_allowance", id = "c"),
+            requested("family_name", id = "f"),
+            claimSets = sets.toList(),
+        )
+
+    @Test
+    fun `with two satisfied combinations only the first in the order of claim_sets comes back`() {
+        val compact = credential(claims = allThree)
+        assertThat(claimsOf(verifyWith(threeClaims(listOf("g", "c"), listOf("f")), compact)).keys)
+            .containsExactlyInAnyOrder("given_name", "constant_attendance_allowance", "iss", "vct")
+    }
+
+    @Test
+    fun `reversing claim_sets reverses which satisfied combination comes back`() {
+        val compact = credential(claims = allThree)
+        assertThat(claimsOf(verifyWith(threeClaims(listOf("f"), listOf("g", "c")), compact)).keys)
+            .containsExactlyInAnyOrder("family_name", "iss", "vct")
+    }
+
+    @Test
+    fun `an unsatisfied first combination gives way to the second, which alone comes back`() {
+        // The holder withholds family_name, so [f] fails and [g, c] decides; the surplus is not rejected.
+        val compact = credential(withholding("family_name"), allThree)
+        assertThat(claimsOf(verifyWith(threeClaims(listOf("f"), listOf("g", "c")), compact)).keys)
+            .containsExactlyInAnyOrder("given_name", "constant_attendance_allowance", "iss", "vct")
     }
 
     @Test

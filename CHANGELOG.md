@@ -24,6 +24,23 @@ that can silently let something through.
   overloads, so Kotlin's default does not reach Java. Nothing changes for anyone who does not
   verify an mdoc: the SD-JWT VC verifier ignores the field.
 
+### Security — what the verifier now keeps of a request with `claim_sets`
+
+- **A request with `claim_sets` gets one combination back, not every claim that was
+  satisfied.** OpenID4VP 1.0 §6.4.1 has the verifier request one combination of the claims
+  listed in `claim_sets`, in order of preference, and §6.4 forbids a wallet to send
+  selectively disclosable claims that were not selected by those rules. The library used to
+  return the paths of every requested claim the presentation satisfied: a holder that
+  disclosed the claims of two combinations had both handed to the application, though only
+  the first was asked for. **It now takes the first combination, in the order of
+  `claim_sets`, whose claims are all satisfied, and keeps only the claims of that
+  combination.** A satisfied claim that belongs to another combination only is dropped, as
+  a claim that was not requested is; the presentation is not rejected for it. When no
+  combination is satisfied the result is as before (`QUERY_NOT_SATISFIED`). Without
+  `claim_sets` nothing changes. The change holds for SD-JWT VC (`VerificationContext.requestedClaims`)
+  and for the selection `verifier-mdoc` applies to the issuer signed elements of an mdoc,
+  which share the same rule.
+
 ### Added
 
 - `verifier-mdoc`, a new module for ISO/IEC 18013-5 mdoc verification: so far only its build
