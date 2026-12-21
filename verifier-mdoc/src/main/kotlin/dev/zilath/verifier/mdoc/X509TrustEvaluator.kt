@@ -1,0 +1,126 @@
+/*
+ * Copyright (C) 2026 Matteo Pratesi
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published
+ * by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+package dev.zilath.verifier.mdoc
+
+import com.nimbusds.jose.jwk.JWK
+import dev.zilath.verifier.core.IssuerTrustInput
+import dev.zilath.verifier.core.TrustDecision
+import dev.zilath.verifier.core.TrustEvaluator
+import java.security.cert.CertPathValidator
+import java.security.cert.CertificateFactory
+import java.security.cert.PKIXCertPathValidatorResult
+import java.security.cert.PKIXParameters
+import java.security.cert.TrustAnchor
+import java.security.cert.X509Certificate
+import java.time.Clock
+import java.util.Base64
+import java.util.Date
+
+/**
+ * Issuer trust by RFC 5280 path validation (the JDK's PKIX) to a configured trust list: the
+ * rule of the AltID guide, Appendix G, 11.2.
+ *
+ * The signer, the first certificate of the chain, is trusted when
+ * - the chain contains a certificate of the trust list (the signer itself, an intermediate
+ *   or a root) and the part of the chain below it is a valid path to it; or
+ * - the chain is a valid path to one of the certificates of the list.
+ *
+ * A certificate of the list that is not a CA, such as a document signer pinned on its own, is
+ * trusted only as the signer: it never vouches for a certificate below it, which the JDK's
+ * PKIX would otherwise accept, since it does not ask a trust anchor to be a CA.
+ *
+ * Validity is checked at the instant of [clock], for the chain and for the anchor, which the
+ * JDK does not check by itself. Revocation (CRL, OCSP) is not checked: with a pinned signer,
+ * revoking is updating the list.
+ *
+ * Never throws: whatever goes wrong, an empty chain, a certificate that does not decode, a
+ * path that does not validate, is [TrustDecision.Untrusted] with a fixed phrase. The decision
+ * carries the signer's key as the only issuer key, and the [X509TrustAnchor.docTypes] of the
+ * anchor that decided as its credential types.
+ */
+class X509TrustEvaluator(
+    anchors: List<X509TrustAnchor>,
+    private val clock: Clock,
+) : TrustEvaluator {
+    private val anchors: List<X509TrustAnchor> = anchors.toList()
+
+    override fun evaluate(issuerChain: IssuerTrustInput): TrustDecision =
+        try {
+            decide(issuerChain.certificateChain)
+        } catch (ignored: Exception) {
+            // Whatever the cause, the answer is the same, and the detail is a fixed phrase: the
+            // exception's text would quote a certificate, which someone else wrote.
+            untrusted(REASON_NOT_TRUSTED)
+        }
+
+    private fun decide(encodedChain: List<String>): TrustDecision {
+        if (encodedChain.isEmpty()) return untrusted(REASON_EMPTY_CHAIN)
+        val chain = encodedChain.map(::certificateOf)
+        val at = Date(clock.millis())
+        // Only the signer may match an anchor that is not a CA: a pinned document signer vouches
+        // for itself, never for a certificate its key happened to sign.
+        val position =
+            chain.withIndex().indexOfFirst { (index, certificate) ->
+                anchors.any { it.certificate == certificate && (index == 0 || it.isCa) }
+            }
+        val anchor: X509TrustAnchor
+        if (position >= 0) {
+            anchor = anchors.first { it.certificate == chain[position] }
+            anchor.certificate.checkValidity(at)
+            if (position > 0) validatePath(chain.subList(0, position), setOf(TrustAnchor(anchor.certificate, null)), at)
+        } else {
+            // PKIX does not ask a trust anchor to be a CA, so the anchors that are not stay out.
+            val caAnchors = anchors.filter { it.isCa }
+            // No CA in the list: nothing to validate a path to, and evaluate() says untrusted.
+            check(caAnchors.isNotEmpty()) { "no CA anchor to validate a path to" }
+            val result = validatePath(chain, caAnchors.map { TrustAnchor(it.certificate, null) }.toSet(), at)
+            val decided = result.trustAnchor.trustedCert
+            decided.checkValidity(at)
+            anchor = anchors.first { it.certificate == decided }
+        }
+        return TrustDecision.Trusted(listOf(JWK.parse(chain.first())), anchor.docTypes)
+    }
+
+    private fun certificateOf(encoded: String): X509Certificate =
+        CertificateFactory
+            .getInstance("X.509")
+            .generateCertificate(Base64.getDecoder().decode(encoded).inputStream()) as X509Certificate
+
+    private fun validatePath(
+        path: List<X509Certificate>,
+        trusted: Set<TrustAnchor>,
+        at: Date,
+    ): PKIXCertPathValidatorResult {
+        val parameters =
+            PKIXParameters(trusted).apply {
+                isRevocationEnabled = false
+                date = at
+            }
+        val certPath = CertificateFactory.getInstance("X.509").generateCertPath(path)
+        return CertPathValidator.getInstance("PKIX").validate(certPath, parameters) as PKIXCertPathValidatorResult
+    }
+
+    private fun untrusted(reason: String) = TrustDecision.Untrusted(reason)
+
+    /** A CA certificate by its basic constraints (RFC 5280 §4.2.1.9); a missing extension is not one. */
+    private val X509TrustAnchor.isCa: Boolean get() = certificate.basicConstraints >= 0
+
+    private companion object {
+        const val REASON_EMPTY_CHAIN = "the issuer sent no certificate chain"
+        const val REASON_NOT_TRUSTED = "the issuer certificate chain is not trusted"
+    }
+}
