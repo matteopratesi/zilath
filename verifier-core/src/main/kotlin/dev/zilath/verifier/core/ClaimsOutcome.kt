@@ -91,17 +91,23 @@ private fun keptOnly(
 private fun withoutEnvelope(claims: JsonObject): JsonObject = JsonObject(claims.filterKeys { it !in ENVELOPE_CLAIMS })
 
 /**
- * The concrete paths of the requested claims that are satisfied, after checking that a
- * combination [RequestedClaims.claimSets] allows (without `claim_sets`: all of them) is;
- * null when none is.
+ * The concrete paths of the requested claims that are satisfied, or null when the request
+ * is not.
  *
  * A requested claim is satisfied when its path selects at least one element and, if it
  * names [RequestedClaim.values], at least one selected element equals one of them in type
  * and value (OpenID4VP 1.0 §6.3). Issuer plaintext satisfies a request as well as a
  * disclosure does: the credential answers the question either way. Only the selected
  * elements that match `values` are kept — a claim present with another value is left out of
- * the outcome, so presence there always means the value is one of those asked for — and a
- * satisfied claim outside the combination that decided is still requested, and kept.
+ * the outcome, so presence there always means the value is one of those asked for.
+ *
+ * Without [RequestedClaims.claimSets] every requested claim must be satisfied, and all of
+ * their paths are returned. With it, the verifier requests one combination (§6.4.1): the
+ * first, in the order of `claim_sets`, whose claims are all satisfied. Only the paths of
+ * that combination's claims are returned; a satisfied claim that belongs to another
+ * combination only is dropped, as one that was not requested is, without rejecting the
+ * presentation (§6.4: a wallet must not send selectively disclosable claims that were not
+ * selected by the rules of the query). Null when no combination is satisfied.
  */
 private fun satisfiedPaths(
     claims: JsonObject,
@@ -117,17 +123,15 @@ private fun satisfiedPaths(
                     .orEmpty()
             claim to paths
         }
-    val satisfiedIds =
-        satisfied
-            .filter { (_, paths) ->
-                paths.isNotEmpty()
-            }.mapNotNull { (claim, _) -> claim.id }
-            .toSet()
-    val answered =
-        requested.claimSets?.any { set -> set.all { it in satisfiedIds } }
-            ?: satisfied.all { (_, paths) -> paths.isNotEmpty() }
-    if (!answered) return null
-    return satisfied.flatMap { (_, paths) -> paths }.toSet()
+    val claimSets = requested.claimSets
+    val byId = satisfied.filter { (_, paths) -> paths.isNotEmpty() }.associateBy { (claim, _) -> claim.id }
+    val deciding =
+        if (claimSets == null) {
+            satisfied.takeIf { all -> all.all { (_, paths) -> paths.isNotEmpty() } }
+        } else {
+            claimSets.firstOrNull { set -> set.all { it in byId } }?.map { byId.getValue(it) }
+        }
+    return deciding?.flatMapTo(mutableSetOf()) { (_, paths) -> paths }
 }
 
 /**

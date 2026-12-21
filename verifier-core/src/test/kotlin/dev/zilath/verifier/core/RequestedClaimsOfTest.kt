@@ -106,6 +106,43 @@ class RequestedClaimsOfTest {
             .isEqualTo(json("""{"$namespace":{"age_over_18":true,"given_name":"Ada"}}"""))
     }
 
+    private fun twoCombinations(vararg sets: List<String>) =
+        RequestedClaims(
+            listOf(
+                requested("given_name", id = "g"),
+                requested("family_name", id = "f"),
+                requested("age_over_18", id = "a"),
+            ),
+            claimSets = sets.toList(),
+        )
+
+    @Test
+    fun `claim sets keep only the first satisfied combination when two are satisfied`() {
+        val query = twoCombinations(listOf("g", "a"), listOf("f"))
+        assertThat(outcome(query))
+            .isEqualTo(json("""{"$namespace":{"given_name":"Ada","age_over_18":true}}"""))
+    }
+
+    @Test
+    fun `claim sets follow the order given, not the order of the claims`() {
+        val query = twoCombinations(listOf("f"), listOf("g", "a"))
+        assertThat(outcome(query)).isEqualTo(json("""{"$namespace":{"family_name":"Lovelace"}}"""))
+    }
+
+    @Test
+    fun `claim sets skip an unsatisfied first combination and keep only the second`() {
+        val query =
+            RequestedClaims(
+                listOf(
+                    requested("nickname", id = "n"),
+                    requested("given_name", id = "g"),
+                    requested("family_name", id = "f"),
+                ),
+                claimSets = listOf(listOf("n", "g"), listOf("f"), listOf("g")),
+            )
+        assertThat(outcome(query)).isEqualTo(json("""{"$namespace":{"family_name":"Lovelace"}}"""))
+    }
+
     @Test
     fun `claim sets with no satisfied combination are not satisfied`() {
         val query =

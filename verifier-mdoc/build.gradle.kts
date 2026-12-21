@@ -30,6 +30,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json.jvm)
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.assertj.core)
+    testImplementation(libs.bcpkix)
     testRuntimeOnly(libs.junit.platform.launcher)
 }
 

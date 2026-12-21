@@ -1,0 +1,299 @@
+/*
+ * Copyright (C) 2026 Matteo Pratesi
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published
+ * by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+package dev.zilath.verifier.mdoc
+
+import com.nimbusds.jose.jwk.Curve
+import com.nimbusds.jose.jwk.ECKey
+import dev.zilath.verifier.core.IssuerTrustInput
+import dev.zilath.verifier.core.TrustDecision
+import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
+import org.junit.jupiter.api.Test
+import java.security.interfaces.ECPublicKey
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+
+/**
+ * [X509TrustEvaluator] and [X509TrustAnchor]: the trust rule of the AltID guide, Appendix G,
+ * 11.2, over chains generated at each run, and over the certificate of Table 13.
+ */
+class X509TrustEvaluatorTest {
+    private val now = Instant.parse("2026-12-18T12:00:00Z")
+    private val clock = Clock.fixed(now, ZoneOffset.UTC)
+
+    private val root = TestPki.certificate("Root")
+    private val intermediate = TestPki.certificate("Intermediate", issuer = root)
+    private val signer = TestPki.certificate("Signer", issuer = intermediate, ca = false)
+
+    private fun evaluator(
+        vararg anchors: TestCertificate,
+        docTypes: Set<String>? = null,
+        at: Instant = now,
+    ) = X509TrustEvaluator(
+        anchors.map { X509TrustAnchor(it.certificate, docTypes) },
+        Clock.fixed(at, ZoneOffset.UTC),
+    )
+
+    private fun input(vararg chain: TestCertificate) = IssuerTrustInput(null, null, chain.map { it.encoded })
+
+    private fun trusted(decision: TrustDecision) = decision as TrustDecision.Trusted
+
+    private fun untrusted(decision: TrustDecision) = (decision as TrustDecision.Untrusted).reason
+
+    private fun assertTrusted(decision: TrustDecision) =
+        assertThat(decision).isInstanceOf(TrustDecision.Trusted::class.java)
+
+    private fun assertUntrusted(decision: TrustDecision) =
+        assertThat(decision).isInstanceOf(TrustDecision.Untrusted::class.java)
+
+    /** The key material alone, as the evaluator builds it: no certificate-derived members. */
+    private fun keyOf(certificate: TestCertificate) =
+        ECKey.Builder(Curve.P_256, certificate.certificate.publicKey as ECPublicKey).build()
+
+    @Test
+    fun `a signer in the list is trusted`() {
+        val decision = trusted(evaluator(signer).evaluate(input(signer)))
+        assertThat(decision.issuerKeys).containsExactly(keyOf(signer))
+        assertThat(decision.credentialTypes).isNull()
+    }
+
+    @Test
+    fun `a chain that ends at a root in the list is trusted by path validation`() {
+        // The root is left out of the chain, as issuers usually send it.
+        val decision = trusted(evaluator(root).evaluate(input(signer, intermediate)))
+        assertThat(decision.issuerKeys).containsExactly(keyOf(signer))
+    }
+
+    @Test
+    fun `a chain that carries the root, which is in the list, is trusted`() {
+        assertTrusted(evaluator(root).evaluate(input(signer, intermediate, root)))
+    }
+
+    @Test
+    fun `an intermediate in the list is trusted, and what lies above it is not examined`() {
+        // The chain goes on to a root the list does not hold and that is expired: it is not looked at.
+        val oldRoot = TestPki.certificate("Old root", notAfter = Instant.parse("2026-02-01T00:00:00Z"))
+        val below = TestPki.certificate("Below", issuer = oldRoot)
+        val leaf = TestPki.certificate("Leaf", issuer = below, ca = false)
+        assertTrusted(evaluator(below).evaluate(input(leaf, below, oldRoot)))
+    }
+
+    @Test
+    fun `a chain with a broken link below the anchor is untrusted`() {
+        val stranger = TestPki.certificate("Stranger")
+        val unrelated = TestPki.certificate("Unrelated leaf", issuer = stranger, ca = false)
+        // signer, then a certificate that did not issue it, then the anchor: the path is not valid.
+        assertThat(untrusted(evaluator(root).evaluate(input(signer, unrelated, root)))).isNotNull()
+        assertUntrusted(evaluator(intermediate).evaluate(input(unrelated, intermediate)))
+    }
+
+    @Test
+    fun `a chain that does not reach the list is untrusted`() {
+        val otherRoot = TestPki.certificate("Other root")
+        val decision = evaluator(otherRoot).evaluate(input(signer, intermediate))
+        assertThat(untrusted(decision)).isEqualTo("the issuer certificate chain is not trusted")
+        assertUntrusted(evaluator(otherRoot).evaluate(input(signer)))
+    }
+
+    @Test
+    fun `an intermediate that is not a CA does not vouch for the certificate below it`() {
+        val notCa = TestPki.certificate("Not a CA", issuer = root, ca = false)
+        val below = TestPki.certificate("Below", issuer = notCa, ca = false)
+        assertUntrusted(evaluator(root).evaluate(input(below, notCa)))
+    }
+
+    @Test
+    fun `a pinned signer that is not a CA vouches for itself and for nothing its key signed`() {
+        val pinned = TestPki.certificate("Pinned signer", ca = false)
+        val below = TestPki.certificate("Below", issuer = pinned, ca = false)
+        assertTrusted(evaluator(pinned).evaluate(input(pinned)))
+        assertUntrusted(evaluator(pinned).evaluate(input(below)))
+        assertUntrusted(evaluator(pinned).evaluate(input(below, pinned)))
+    }
+
+    @Test
+    fun `an anchor that has expired is untrusted, though the JDK would not say so`() {
+        val expiredRoot = TestPki.certificate("Expired root", notAfter = Instant.parse("2026-06-01T00:00:00Z"))
+        val leaf = TestPki.certificate("Leaf", issuer = expiredRoot, ca = false)
+        // The leaf outlives its root, so the path is valid in itself: only the anchor's dates say no.
+        assertUntrusted(evaluator(expiredRoot).evaluate(input(leaf)))
+        // The same certificate was fine while it was valid.
+        val before = Instant.parse("2026-03-01T00:00:00Z")
+        assertTrusted(evaluator(expiredRoot, at = before).evaluate(input(leaf)))
+        // A pinned signer is an anchor too.
+        assertUntrusted(evaluator(expiredRoot, at = now).evaluate(input(expiredRoot)))
+    }
+
+    @Test
+    fun `an expired CA beside a valid one with the same name and key does not hide the valid one`() {
+        val keys = TestPki.keyPair()
+        val expired =
+            TestPki.certificate(
+                "Renewed root",
+                keys = keys,
+                notBefore = Instant.parse("2025-01-01T00:00:00Z"),
+                notAfter = Instant.parse("2026-06-01T00:00:00Z"),
+            )
+        val valid = TestPki.certificate("Renewed root", keys = keys)
+        val intermediateOfBoth = TestPki.certificate("Renewed intermediate", issuer = valid)
+        val signerOfBoth = TestPki.certificate("Renewed signer", issuer = intermediateOfBoth, ca = false)
+        val asAnchors =
+            listOf(
+                X509TrustAnchor(expired.certificate, setOf("expired")),
+                X509TrustAnchor(valid.certificate, setOf("valid")),
+            )
+        for (anchors in listOf(asAnchors, asAnchors.reversed())) {
+            val decision = trusted(X509TrustEvaluator(anchors, clock).evaluate(input(signerOfBoth, intermediateOfBoth)))
+            assertThat(decision.credentialTypes).containsExactly("valid")
+        }
+    }
+
+    @Test
+    fun `an anchor that is not yet valid is untrusted`() {
+        val futureRoot = TestPki.certificate("Future root", notBefore = Instant.parse("2027-01-01T00:00:00Z"))
+        val leaf = TestPki.certificate("Leaf", issuer = futureRoot, ca = false)
+        assertUntrusted(evaluator(futureRoot).evaluate(input(leaf)))
+        assertUntrusted(evaluator(futureRoot).evaluate(input(futureRoot)))
+    }
+
+    @Test
+    fun `a certificate of the chain that has expired or is not yet valid is untrusted`() {
+        val ended = Instant.parse("2026-12-01T00:00:00Z")
+        val starts = Instant.parse("2027-01-01T00:00:00Z")
+        val expired = TestPki.certificate("Expired", issuer = root, ca = false, notAfter = ended)
+        val early = TestPki.certificate("Early", issuer = root, ca = false, notBefore = starts)
+        assertUntrusted(evaluator(root).evaluate(input(expired)))
+        assertUntrusted(evaluator(root).evaluate(input(early)))
+        assertTrusted(evaluator(root).evaluate(input(signer, intermediate)))
+    }
+
+    @Test
+    fun `the clock decides, not the machine`() {
+        val later = Instant.parse("2031-01-01T00:00:00Z")
+        assertUntrusted(evaluator(root, at = later).evaluate(input(signer, intermediate)))
+    }
+
+    @Test
+    fun `an empty chain is untrusted`() {
+        val decision = evaluator(root).evaluate(IssuerTrustInput(null, null, emptyList()))
+        assertThat(untrusted(decision)).isEqualTo("the issuer sent no certificate chain")
+    }
+
+    @Test
+    fun `a chain that does not decode is untrusted and never throws`() {
+        val evaluator = evaluator(root)
+        val garbage =
+            listOf(
+                listOf("not base64 !!"),
+                listOf("AAAA"),
+                listOf(""),
+                listOf(signer.encoded, "%%%"),
+                listOf(signer.encoded.dropLast(8)),
+            )
+        garbage.forEach { chain ->
+            val decision = evaluator.evaluate(IssuerTrustInput(null, null, chain))
+            assertThat(untrusted(decision)).isEqualTo("the issuer certificate chain is not trusted")
+        }
+    }
+
+    @Test
+    fun `an empty list trusts nobody`() {
+        val none = X509TrustEvaluator(emptyList(), clock)
+        assertUntrusted(none.evaluate(input(signer, intermediate)))
+    }
+
+    @Test
+    fun `the doc types of the anchor become the credential types`() {
+        val types = setOf("eu.europa.ec.av.1")
+        assertThat(trusted(evaluator(root, docTypes = types).evaluate(input(signer, intermediate))).credentialTypes)
+            .isEqualTo(types)
+        assertThat(trusted(evaluator(signer, docTypes = types).evaluate(input(signer))).credentialTypes)
+            .isEqualTo(types)
+        assertThat(trusted(evaluator(signer, docTypes = emptySet()).evaluate(input(signer))).credentialTypes).isEmpty()
+    }
+
+    @Test
+    fun `the anchor that decided gives the types, not another`() {
+        val otherRoot = TestPki.certificate("Other root")
+        val evaluator =
+            X509TrustEvaluator(
+                listOf(
+                    X509TrustAnchor(otherRoot.certificate, setOf("other.doctype")),
+                    X509TrustAnchor(root.certificate, setOf("eu.europa.ec.av.1")),
+                ),
+                clock,
+            )
+        assertThat(trusted(evaluator.evaluate(input(signer, intermediate))).credentialTypes)
+            .containsExactly("eu.europa.ec.av.1")
+    }
+
+    @Test
+    fun `the only issuer key is the signer's, so a signature by any other key has none to verify against`() {
+        val other = TestPki.certificate("Other signer", issuer = intermediate, ca = false)
+        val decision = trusted(evaluator(root).evaluate(input(signer, intermediate)))
+        assertThat(decision.issuerKeys).hasSize(1)
+        assertThat(decision.issuerKeys).doesNotContain(keyOf(other))
+        // The intermediate's key, though it is in the chain and trusted, is not a signing key offered.
+        assertThat(decision.issuerKeys).doesNotContain(keyOf(intermediate))
+    }
+
+    @Test
+    fun `x5chain as a single byte string and as an array both work`() {
+        // A bstr carries the signer alone (one entry), an array carries the chain (several).
+        assertTrusted(evaluator(signer).evaluate(input(signer)))
+        assertTrusted(evaluator(root).evaluate(input(signer, intermediate)))
+        // A lone signer whose issuer is the list's root, with the intermediate nowhere, is not trusted.
+        assertUntrusted(evaluator(root).evaluate(input(signer)))
+    }
+
+    @Test
+    fun `the certificate of Table 13 of the AltID guide is trusted inside its validity and only then`() {
+        val pem = resource("trust/altid-test-issuer.pem")
+        val anchors = X509TrustAnchor.fromPem(pem, setOf("eu.europa.ec.av.1"))
+        assertThat(anchors).hasSize(1)
+        val body = pem.lines().filterNot { it.startsWith("-----") || it.isBlank() }.joinToString("")
+        val chain = IssuerTrustInput(null, null, listOf(body))
+        val at = { instant: String -> X509TrustEvaluator(anchors, Clock.fixed(Instant.parse(instant), ZoneOffset.UTC)) }
+
+        val decision = trusted(at("2026-12-18T12:00:00Z").evaluate(chain))
+        assertThat(decision.credentialTypes).containsExactly("eu.europa.ec.av.1")
+        assertThat(decision.issuerKeys).hasSize(1)
+        assertUntrusted(at("2026-06-08T13:27:48Z").evaluate(chain))
+        assertUntrusted(at("2029-06-08T13:37:50Z").evaluate(chain))
+    }
+
+    @Test
+    fun `fromPem reads every certificate of the text, with the same doc types`() {
+        val pem = resource("trust/altid-test-issuer.pem")
+        val several = X509TrustAnchor.fromPem(pem + "\n" + pem)
+        assertThat(several).hasSize(2)
+        assertThat(several.map { it.docTypes }).containsOnlyNulls()
+    }
+
+    @Test
+    fun `fromPem refuses text with no certificate`() {
+        assertThatThrownBy { X509TrustAnchor.fromPem("") }.isInstanceOf(IllegalArgumentException::class.java)
+        assertThatThrownBy { X509TrustAnchor.fromPem("nothing here") }
+            .isInstanceOf(IllegalArgumentException::class.java)
+        val broken = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+        assertThatThrownBy { X509TrustAnchor.fromPem(broken) }.isInstanceOf(IllegalArgumentException::class.java)
+    }
+
+    private fun resource(name: String): String =
+        requireNotNull(javaClass.classLoader.getResourceAsStream(name)) { name }.use { String(it.readBytes()) }
+}
