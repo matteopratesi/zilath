@@ -41,18 +41,19 @@ import java.util.Date
  *
  * The signer, the first certificate of the chain, is trusted when
  * - the chain contains a certificate of the trust list (the signer itself, an intermediate
- *   or a root), or a CA certificate with the name and key of a CA of the list, and the part of
- *   the chain below it is a valid path to the certificate of the list; or
+ *   or a root), or above the signer a CA certificate with the name and key of a CA of the
+ *   list, and the part of the chain below it is a valid path to the certificate of the list;
+ *   what lies above it is not examined; or
  * - the chain is a valid path to one of the certificates of the list.
  *
  * A certificate of the list that is not a CA, such as a document signer pinned on its own, is
  * trusted only as the signer: it never vouches for a certificate below it, which the JDK's
  * PKIX would otherwise accept, since it does not ask a trust anchor to be a CA.
  *
- * Validity is checked at the instant of [clock], for the chain and for the anchor, which the
- * JDK does not check by itself: a certificate of the list that is not valid then is left out,
- * as if it were not there. Revocation (CRL, OCSP) is not checked: with a pinned signer,
- * revoking is updating the list.
+ * Validity is checked at the instant of [clock], for the certificates of the chain that the
+ * path validation covers and for the anchor, which the JDK does not check by itself: a
+ * certificate of the list that is not valid then is left out, as if it were not there.
+ * Revocation (CRL, OCSP) is not checked: with a pinned signer, revoking is updating the list.
  *
  * Never throws: whatever goes wrong, an empty chain, a certificate that does not decode, a
  * path that does not validate, is [TrustDecision.Untrusted] with a fixed phrase. The decision
@@ -104,19 +105,22 @@ class X509TrustEvaluator(
 
     /**
      * The anchor that [certificate], at [index] of the chain, stands for: one with the same bytes,
-     * or else a CA with the same name and key, such as a CA renewed with its key whose old
-     * certificate the issuer still sends. For path validation an anchor is a name and a key
-     * (RFC 5280 §6.1.1 (d)), so the certificate is set aside and the anchor takes its place.
+     * or else, above the signer, a CA with the same name and key as [certificate], itself a CA
+     * certificate: a CA renewed with its key, whose old certificate the issuer still sends. For
+     * path validation an anchor is a name and a key (RFC 5280 §6.1.1 (d)), so the certificate is
+     * set aside and the anchor takes its place.
      *
      * Only the signer may be matched by an anchor that is not a CA: a pinned document signer
-     * vouches for itself, never for a certificate its key happened to sign.
+     * vouches for itself, never for a certificate its key happened to sign. The signer is never
+     * matched by name and key: it would then be trusted with none of its own fields examined,
+     * its dates and key usage included.
      */
     private fun List<X509TrustAnchor>.anchorFor(
         certificate: X509Certificate,
         index: Int,
     ): X509TrustAnchor? =
         firstOrNull { it.certificate == certificate && (index == 0 || it.isCa) }
-            ?: firstOrNull { it.isCa && it.hasNameAndKeyOf(certificate) }
+            ?: firstOrNull { index > 0 && certificate.isCaCertificate && it.isCa && it.hasNameAndKeyOf(certificate) }
 
     private fun X509TrustAnchor.hasNameAndKeyOf(other: X509Certificate): Boolean =
         certificate.subjectX500Principal == other.subjectX500Principal &&
@@ -159,7 +163,9 @@ class X509TrustEvaluator(
     private fun untrusted(reason: String) = TrustDecision.Untrusted(reason)
 
     /** A CA certificate by its basic constraints (RFC 5280 §4.2.1.9); a missing extension is not one. */
-    private val X509TrustAnchor.isCa: Boolean get() = certificate.basicConstraints >= 0
+    private val X509Certificate.isCaCertificate: Boolean get() = basicConstraints >= 0
+
+    private val X509TrustAnchor.isCa: Boolean get() = certificate.isCaCertificate
 
     private fun X509TrustAnchor.isValidAt(at: Date): Boolean = runCatching { certificate.checkValidity(at) }.isSuccess
 

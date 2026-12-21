@@ -198,6 +198,26 @@ class X509TrustEvaluatorTest {
     }
 
     @Test
+    fun `a certificate with the name and key of a CA anchor stands for it only as a CA above the signer`() {
+        val other = TestPki.certificate("Other CA")
+        // The name and key of Root, but not a CA, long expired, and signed by another key.
+        val copy =
+            TestPki.certificate(
+                "Root",
+                issuer = other,
+                ca = false,
+                notBefore = Instant.parse("2019-01-01T00:00:00Z"),
+                notAfter = Instant.parse("2020-01-01T00:00:00Z"),
+                keys = root.keys,
+            )
+        // As the signer it would be trusted with Root's key and none of its own fields examined.
+        assertUntrusted(evaluator(root, other).evaluate(input(copy)))
+        // Above the signer it is not a CA, so it stands for nothing.
+        val signedByRoot = TestPki.certificate("Signed by root", issuer = root, ca = false)
+        assertUntrusted(evaluator(root, other).evaluate(input(signedByRoot, copy)))
+    }
+
+    @Test
     fun `a pinned signer that is not a CA vouches for nothing through a CA with its name and key`() {
         val pinned = TestPki.certificate("Pinned", ca = false)
         val copy = TestPki.certificate("Pinned", keys = pinned.keys)
