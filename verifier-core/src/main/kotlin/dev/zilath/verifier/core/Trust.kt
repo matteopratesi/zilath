@@ -42,7 +42,10 @@ data class IssuerTrustInput(
     val issuer: String?,
     /** The `kid` JWS header parameter, if present. */
     val keyId: String?,
-    /** The `x5c` JWS header chain, base64-encoded DER certificates, outermost first. */
+    /**
+     * The `x5c` JWS header chain, or the `x5chain` COSE header of an mdoc: base64-encoded DER
+     * certificates, outermost first.
+     */
     val certificateChain: List<String>,
     /**
      * The `trust_chain` JWS header parameter (OpenID Federation, IT-Wallet offline
