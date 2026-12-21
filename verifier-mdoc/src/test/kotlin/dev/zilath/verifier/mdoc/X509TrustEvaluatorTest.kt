@@ -16,12 +16,14 @@
  */
 package dev.zilath.verifier.mdoc
 
+import com.nimbusds.jose.jwk.Curve
 import com.nimbusds.jose.jwk.ECKey
 import dev.zilath.verifier.core.IssuerTrustInput
 import dev.zilath.verifier.core.TrustDecision
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
+import java.security.interfaces.ECPublicKey
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -59,7 +61,9 @@ class X509TrustEvaluatorTest {
     private fun assertUntrusted(decision: TrustDecision) =
         assertThat(decision).isInstanceOf(TrustDecision.Untrusted::class.java)
 
-    private fun keyOf(certificate: TestCertificate) = ECKey.parse(certificate.certificate).toPublicJWK()
+    /** The key material alone, as the evaluator builds it: no certificate-derived members. */
+    private fun keyOf(certificate: TestCertificate) =
+        ECKey.Builder(Curve.P_256, certificate.certificate.publicKey as ECPublicKey).build()
 
     @Test
     fun `a signer in the list is trusted`() {
@@ -133,6 +137,30 @@ class X509TrustEvaluatorTest {
         assertTrusted(evaluator(expiredRoot, at = before).evaluate(input(leaf)))
         // A pinned signer is an anchor too.
         assertUntrusted(evaluator(expiredRoot, at = now).evaluate(input(expiredRoot)))
+    }
+
+    @Test
+    fun `an expired CA beside a valid one with the same name and key does not hide the valid one`() {
+        val keys = TestPki.keyPair()
+        val expired =
+            TestPki.certificate(
+                "Renewed root",
+                keys = keys,
+                notBefore = Instant.parse("2025-01-01T00:00:00Z"),
+                notAfter = Instant.parse("2026-06-01T00:00:00Z"),
+            )
+        val valid = TestPki.certificate("Renewed root", keys = keys)
+        val intermediateOfBoth = TestPki.certificate("Renewed intermediate", issuer = valid)
+        val signerOfBoth = TestPki.certificate("Renewed signer", issuer = intermediateOfBoth, ca = false)
+        val asAnchors =
+            listOf(
+                X509TrustAnchor(expired.certificate, setOf("expired")),
+                X509TrustAnchor(valid.certificate, setOf("valid")),
+            )
+        for (anchors in listOf(asAnchors, asAnchors.reversed())) {
+            val decision = trusted(X509TrustEvaluator(anchors, clock).evaluate(input(signerOfBoth, intermediateOfBoth)))
+            assertThat(decision.credentialTypes).containsExactly("valid")
+        }
     }
 
     @Test

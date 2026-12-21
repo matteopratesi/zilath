@@ -16,7 +16,10 @@
  */
 package dev.zilath.verifier.mdoc
 
+import com.nimbusds.jose.jwk.Curve
+import com.nimbusds.jose.jwk.ECKey
 import com.nimbusds.jose.jwk.JWK
+import com.nimbusds.jose.jwk.RSAKey
 import dev.zilath.verifier.core.IssuerTrustInput
 import dev.zilath.verifier.core.TrustDecision
 import dev.zilath.verifier.core.TrustEvaluator
@@ -26,6 +29,8 @@ import java.security.cert.PKIXCertPathValidatorResult
 import java.security.cert.PKIXParameters
 import java.security.cert.TrustAnchor
 import java.security.cert.X509Certificate
+import java.security.interfaces.ECPublicKey
+import java.security.interfaces.RSAPublicKey
 import java.time.Clock
 import java.util.Base64
 import java.util.Date
@@ -83,17 +88,33 @@ class X509TrustEvaluator(
             anchor.certificate.checkValidity(at)
             if (position > 0) validatePath(chain.subList(0, position), setOf(TrustAnchor(anchor.certificate, null)), at)
         } else {
-            // PKIX does not ask a trust anchor to be a CA, so the anchors that are not stay out.
-            val caAnchors = anchors.filter { it.isCa }
-            // No CA in the list: nothing to validate a path to, and evaluate() says untrusted.
-            check(caAnchors.isNotEmpty()) { "no CA anchor to validate a path to" }
+            // PKIX does not ask a trust anchor to be a CA, nor to be valid: the anchors that are
+            // not stay out, so that an expired CA cannot be the one PKIX settles on when a valid
+            // one with the same name and key would have validated the same path.
+            val caAnchors = anchors.filter { it.isCa && it.isValidAt(at) }
+            // No usable CA in the list: nothing to validate a path to, and evaluate() says untrusted.
+            check(caAnchors.isNotEmpty()) { "no valid CA anchor to validate a path to" }
             val result = validatePath(chain, caAnchors.map { TrustAnchor(it.certificate, null) }.toSet(), at)
             val decided = result.trustAnchor.trustedCert
-            decided.checkValidity(at)
-            anchor = anchors.first { it.certificate == decided }
+            anchor = caAnchors.first { it.certificate == decided }
         }
-        return TrustDecision.Trusted(listOf(JWK.parse(chain.first())), anchor.docTypes)
+        return TrustDecision.Trusted(listOf(publicJwkOf(chain.first())), anchor.docTypes)
     }
+
+    /**
+     * The signer's public key as a JWK, built from the key itself: Nimbus' `JWK.parse` of an
+     * X.509 certificate needs Bouncy Castle for EC keys, which is not a runtime dependency of
+     * this module, and its absence would surface as an Error that [evaluate] does not catch.
+     */
+    private fun publicJwkOf(certificate: X509Certificate): JWK =
+        when (val key = certificate.publicKey) {
+            is ECPublicKey -> {
+                val curve = requireNotNull(Curve.forECParameterSpec(key.params)) { "unsupported EC curve" }
+                ECKey.Builder(curve, key).build()
+            }
+            is RSAPublicKey -> RSAKey.Builder(key).build()
+            else -> throw IllegalArgumentException("unsupported issuer key type")
+        }
 
     private fun certificateOf(encoded: String): X509Certificate =
         CertificateFactory
@@ -118,6 +139,8 @@ class X509TrustEvaluator(
 
     /** A CA certificate by its basic constraints (RFC 5280 §4.2.1.9); a missing extension is not one. */
     private val X509TrustAnchor.isCa: Boolean get() = certificate.basicConstraints >= 0
+
+    private fun X509TrustAnchor.isValidAt(at: Date): Boolean = runCatching { certificate.checkValidity(at) }.isSuccess
 
     private companion object {
         const val REASON_EMPTY_CHAIN = "the issuer sent no certificate chain"

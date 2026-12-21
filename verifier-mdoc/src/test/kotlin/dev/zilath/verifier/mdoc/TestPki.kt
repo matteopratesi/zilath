@@ -52,16 +52,18 @@ internal object TestPki {
 
     /**
      * A certificate for [name] valid from [notBefore] to [notAfter], signed by [issuer] (or by
-     * itself when null). [ca] marks it as a CA certificate able to sign others.
+     * itself when null). [ca] marks it as a CA certificate able to sign others. [keys] lets two
+     * certificates share a key pair, as a CA renewed with the same key does.
      */
+    @Suppress("LongParameterList") // test factory: every parameter is an independent, defaulted axis
     fun certificate(
         name: String,
         issuer: TestCertificate? = null,
         ca: Boolean = true,
         notBefore: Instant = Instant.parse("2026-01-01T00:00:00Z"),
         notAfter: Instant = Instant.parse("2030-01-01T00:00:00Z"),
+        keys: KeyPair = keyPair(),
     ): TestCertificate {
-        val keys = keyPair()
         val subject = X500Name("CN=$name")
         val signer = issuer?.keys ?: keys
         val builder =
