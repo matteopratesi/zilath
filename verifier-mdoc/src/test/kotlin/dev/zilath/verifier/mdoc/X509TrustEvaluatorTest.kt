@@ -164,6 +164,48 @@ class X509TrustEvaluatorTest {
     }
 
     @Test
+    fun `a chain that carries the expired copy of a CA renewed with the same key is trusted by the renewed one`() {
+        val keys = TestPki.keyPair()
+        val old =
+            TestPki.certificate(
+                "Renewed root",
+                keys = keys,
+                notBefore = Instant.parse("2025-01-01T00:00:00Z"),
+                notAfter = Instant.parse("2026-06-01T00:00:00Z"),
+            )
+        val renewed = TestPki.certificate("Renewed root", keys = keys)
+        val signerOfBoth = TestPki.certificate("Renewed signer", issuer = renewed, ca = false)
+        val both =
+            listOf(
+                X509TrustAnchor(old.certificate, setOf("old")),
+                X509TrustAnchor(renewed.certificate, setOf("renewed")),
+            )
+        for (anchors in listOf(both, both.reversed(), listOf(both.last()))) {
+            val decision = trusted(X509TrustEvaluator(anchors, clock).evaluate(input(signerOfBoth, old)))
+            assertThat(decision.credentialTypes).containsExactly("renewed")
+            assertThat(decision.issuerKeys).containsExactly(keyOf(signerOfBoth))
+        }
+    }
+
+    @Test
+    fun `a CA of the chain stands for an anchor only with both its name and its key`() {
+        val sameName = TestPki.certificate("Root")
+        val belowSameName = TestPki.certificate("Below same name", issuer = sameName, ca = false)
+        assertUntrusted(evaluator(root).evaluate(input(belowSameName, sameName)))
+        val sameKey = TestPki.certificate("Other root", keys = root.keys)
+        val belowSameKey = TestPki.certificate("Below same key", issuer = sameKey, ca = false)
+        assertUntrusted(evaluator(root).evaluate(input(belowSameKey, sameKey)))
+    }
+
+    @Test
+    fun `a pinned signer that is not a CA vouches for nothing through a CA with its name and key`() {
+        val pinned = TestPki.certificate("Pinned", ca = false)
+        val copy = TestPki.certificate("Pinned", keys = pinned.keys)
+        val below = TestPki.certificate("Below the copy", issuer = copy, ca = false)
+        assertUntrusted(evaluator(pinned).evaluate(input(below, copy)))
+    }
+
+    @Test
     fun `an anchor that is not yet valid is untrusted`() {
         val futureRoot = TestPki.certificate("Future root", notBefore = Instant.parse("2027-01-01T00:00:00Z"))
         val leaf = TestPki.certificate("Leaf", issuer = futureRoot, ca = false)

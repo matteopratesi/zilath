@@ -41,7 +41,8 @@ import java.util.Date
  *
  * The signer, the first certificate of the chain, is trusted when
  * - the chain contains a certificate of the trust list (the signer itself, an intermediate
- *   or a root) and the part of the chain below it is a valid path to it; or
+ *   or a root), or a CA certificate with the name and key of a CA of the list, and the part of
+ *   the chain below it is a valid path to the certificate of the list; or
  * - the chain is a valid path to one of the certificates of the list.
  *
  * A certificate of the list that is not a CA, such as a document signer pinned on its own, is
@@ -49,7 +50,8 @@ import java.util.Date
  * PKIX would otherwise accept, since it does not ask a trust anchor to be a CA.
  *
  * Validity is checked at the instant of [clock], for the chain and for the anchor, which the
- * JDK does not check by itself. Revocation (CRL, OCSP) is not checked: with a pinned signer,
+ * JDK does not check by itself: a certificate of the list that is not valid then is left out,
+ * as if it were not there. Revocation (CRL, OCSP) is not checked: with a pinned signer,
  * revoking is updating the list.
  *
  * Never throws: whatever goes wrong, an empty chain, a certificate that does not decode, a
@@ -76,22 +78,21 @@ class X509TrustEvaluator(
         if (encodedChain.isEmpty()) return untrusted(REASON_EMPTY_CHAIN)
         val chain = encodedChain.map(::certificateOf)
         val at = Date(clock.millis())
-        // Only the signer may match an anchor that is not a CA: a pinned document signer vouches
-        // for itself, never for a certificate its key happened to sign.
-        val position =
-            chain.withIndex().indexOfFirst { (index, certificate) ->
-                anchors.any { it.certificate == certificate && (index == 0 || it.isCa) }
+        // An anchor that is not valid now decides nothing. PKIX would not check it, and an expired
+        // CA must not be the one a chain is held against when a renewed one would validate it.
+        val valid = anchors.filter { it.isValidAt(at) }
+        val match =
+            chain.withIndex().firstNotNullOfOrNull { (index, certificate) ->
+                valid.anchorFor(certificate, index)?.let { index to it }
             }
         val anchor: X509TrustAnchor
-        if (position >= 0) {
-            anchor = anchors.first { it.certificate == chain[position] }
-            anchor.certificate.checkValidity(at)
-            if (position > 0) validatePath(chain.subList(0, position), setOf(TrustAnchor(anchor.certificate, null)), at)
+        if (match != null) {
+            val (position, found) = match
+            if (position > 0) validatePath(chain.subList(0, position), setOf(TrustAnchor(found.certificate, null)), at)
+            anchor = found
         } else {
-            // PKIX does not ask a trust anchor to be a CA, nor to be valid: the anchors that are
-            // not stay out, so that an expired CA cannot be the one PKIX settles on when a valid
-            // one with the same name and key would have validated the same path.
-            val caAnchors = anchors.filter { it.isCa && it.isValidAt(at) }
+            // PKIX does not ask a trust anchor to be a CA: the anchors that are not stay out.
+            val caAnchors = valid.filter { it.isCa }
             // No usable CA in the list: nothing to validate a path to, and evaluate() says untrusted.
             check(caAnchors.isNotEmpty()) { "no valid CA anchor to validate a path to" }
             val result = validatePath(chain, caAnchors.map { TrustAnchor(it.certificate, null) }.toSet(), at)
@@ -100,6 +101,26 @@ class X509TrustEvaluator(
         }
         return TrustDecision.Trusted(listOf(publicJwkOf(chain.first())), anchor.docTypes)
     }
+
+    /**
+     * The anchor that [certificate], at [index] of the chain, stands for: one with the same bytes,
+     * or else a CA with the same name and key, such as a CA renewed with its key whose old
+     * certificate the issuer still sends. For path validation an anchor is a name and a key
+     * (RFC 5280 §6.1.1 (d)), so the certificate is set aside and the anchor takes its place.
+     *
+     * Only the signer may be matched by an anchor that is not a CA: a pinned document signer
+     * vouches for itself, never for a certificate its key happened to sign.
+     */
+    private fun List<X509TrustAnchor>.anchorFor(
+        certificate: X509Certificate,
+        index: Int,
+    ): X509TrustAnchor? =
+        firstOrNull { it.certificate == certificate && (index == 0 || it.isCa) }
+            ?: firstOrNull { it.isCa && it.hasNameAndKeyOf(certificate) }
+
+    private fun X509TrustAnchor.hasNameAndKeyOf(other: X509Certificate): Boolean =
+        certificate.subjectX500Principal == other.subjectX500Principal &&
+            certificate.publicKey.encoded.contentEquals(other.publicKey.encoded)
 
     /**
      * The signer's public key as a JWK, built from the key itself: Nimbus' `JWK.parse` of an
