@@ -106,6 +106,8 @@ data class VerificationContext(
     val requestedClaims: RequestedClaims? = null,
     /** Size limits checked before anything is parsed; see [PresentationLimits] for the defaults' reasoning. */
     val presentationLimits: PresentationLimits = PresentationLimits(),
+    /** Required to verify an mdoc; ignored by the SD-JWT VC verifier. */
+    val mdocBinding: MdocRequestBinding? = null,
 ) {
     init {
         require(expectedAudiences.isNotEmpty()) { "at least one expected audience is required" }
