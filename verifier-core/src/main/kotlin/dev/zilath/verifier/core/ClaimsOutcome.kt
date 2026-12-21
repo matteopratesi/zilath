@@ -46,17 +46,54 @@ internal fun outcomeClaims(
     recreated: RecreatedClaims,
     requested: RequestedClaims?,
 ): JsonObject {
-    val kept = if (requested == null) recreated.disclosedPaths else satisfiedPaths(recreated.claims, requested)
-    // The root is never a kept path: keeping it would keep everything.
-    val allowed = kept.filter { it.isNotEmpty() }.toSet() + ALWAYS_KEPT.map { listOf(ClaimPathSegment.Key(it)) }
-    val pruned =
-        pruned(recreated.claims, emptyList(), allowed, ancestorsOf(allowed)) as? JsonObject ?: JsonObject(emptyMap())
-    return JsonObject(pruned.filterKeys { it !in ENVELOPE_CLAIMS })
+    val kept = if (requested == null) recreated.disclosedPaths else satisfiedPathsOrReject(recreated.claims, requested)
+    return withoutEnvelope(keptOnly(recreated.claims, kept + ALWAYS_KEPT.map { listOf(ClaimPathSegment.Key(it)) }))
 }
 
 /**
+ * The elements of [claims] that [requested] asks for and that are there, for a caller that
+ * has no SD-JWT: [claims] is a plain JSON object, as `verifier-mdoc` builds from the issuer
+ * signed elements of an mdoc (namespace, then element), and the paths of [requested] are
+ * read against it as they are for an SD-JWT VC. It is the same rule, not a copy: the claims
+ * path pointer, `values`, `claim_sets` and the pruning are the functions [outcomeClaims]
+ * uses. Nothing is added (no `iss` or `vct`) and nothing is removed but what was not asked:
+ * a caller whose [claims] holds an envelope or machinery must strip it first.
+ *
+ * Returns null when [requested] is not satisfied: the caller rejects with
+ * [RejectionReason.QUERY_NOT_SATISFIED], as [outcomeClaims] does. [requested] cannot be
+ * empty ([RequestedClaims] refuses it), so "no request" is not a case here: a caller with
+ * none has nothing to ask this function.
+ *
+ * Not part of the supported API: see [InternalZilathApi].
+ */
+@InternalZilathApi
+fun requestedClaimsOf(
+    claims: JsonObject,
+    requested: RequestedClaims,
+): JsonObject? = satisfiedPaths(claims, requested)?.let { keptOnly(claims, it) }
+
+private fun satisfiedPathsOrReject(
+    claims: JsonObject,
+    requested: RequestedClaims,
+): Set<ConcretePath> =
+    satisfiedPaths(claims, requested)
+        ?: reject(RejectionReason.QUERY_NOT_SATISFIED, "presentation does not disclose what was requested")
+
+/** [claims] cut down to [kept]: the root is never a kept path, as keeping it would keep everything. */
+private fun keptOnly(
+    claims: JsonObject,
+    kept: Set<ConcretePath>,
+): JsonObject {
+    val allowed = kept.filter { it.isNotEmpty() }.toSet()
+    return pruned(claims, emptyList(), allowed, ancestorsOf(allowed)) as? JsonObject ?: JsonObject(emptyMap())
+}
+
+private fun withoutEnvelope(claims: JsonObject): JsonObject = JsonObject(claims.filterKeys { it !in ENVELOPE_CLAIMS })
+
+/**
  * The concrete paths of the requested claims that are satisfied, after checking that a
- * combination [RequestedClaims.claimSets] allows (without `claim_sets`: all of them) is.
+ * combination [RequestedClaims.claimSets] allows (without `claim_sets`: all of them) is;
+ * null when none is.
  *
  * A requested claim is satisfied when its path selects at least one element and, if it
  * names [RequestedClaim.values], at least one selected element equals one of them in type
@@ -69,7 +106,7 @@ internal fun outcomeClaims(
 private fun satisfiedPaths(
     claims: JsonObject,
     requested: RequestedClaims,
-): Set<ConcretePath> {
+): Set<ConcretePath>? {
     val satisfied =
         requested.claims.map { claim ->
             val paths =
@@ -89,9 +126,7 @@ private fun satisfiedPaths(
     val answered =
         requested.claimSets?.any { set -> set.all { it in satisfiedIds } }
             ?: satisfied.all { (_, paths) -> paths.isNotEmpty() }
-    if (!answered) {
-        reject(RejectionReason.QUERY_NOT_SATISFIED, "presentation does not disclose what was requested")
-    }
+    if (!answered) return null
     return satisfied.flatMap { (_, paths) -> paths }.toSet()
 }
 

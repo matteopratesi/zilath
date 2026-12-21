@@ -13,10 +13,13 @@ that can silently let something through.
 ### Breaking
 
 - `MdocRequestBinding`, and `VerificationContext.mdocBinding` as its last parameter, with
-  the default `null`. **Source-compatible for Kotlin, not binary-compatible**: the new
-  parameter changes the constructor, `copy` and `component10` of `VerificationContext`, so
-  code compiled against 0.5.0 must be recompiled, as it had to for 0.4.0's new parameters.
-  Kotlin source that builds a `VerificationContext` compiles as it did. Java source that calls
+  the default `null`. **Source-compatible for Kotlin calls to the constructor and `copy`, not
+  for a saved constructor reference, and not binary-compatible**: the new parameter changes
+  the constructor, `copy` and `component10` of `VerificationContext`, so code compiled against
+  0.5.0 must be recompiled, as it had to for 0.4.0's new parameters.
+  Kotlin source that calls the constructor or `copy` compiles as it did. A saved reference to
+  the constructor (`::VerificationContext`) does not: its type now has ten parameters, so
+  calling it with nine no longer compiles and must pass the new argument. Java source that calls
   the constructor or `copy` must pass the new argument (`null`): the class has no Java
   overloads, so Kotlin's default does not reach Java. Nothing changes for anyone who does not
   verify an mdoc: the SD-JWT VC verifier ignores the field.
