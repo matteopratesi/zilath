@@ -25,11 +25,14 @@ import dev.zilath.verifier.openid4vp.AgeVerificationFlow
 import dev.zilath.verifier.openid4vp.DirectPostBody
 import dev.zilath.verifier.openid4vp.FlowOutcome
 import dev.zilath.verifier.openid4vp.InMemoryTransactionStore
+import dev.zilath.verifier.openid4vp.PollToken
 import dev.zilath.verifier.openid4vp.PresentationRequest
 import dev.zilath.verifier.openid4vp.Transaction
 import dev.zilath.verifier.openid4vp.TransactionId
 import dev.zilath.verifier.openid4vp.TransactionState
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
@@ -106,6 +109,8 @@ class AgeVerificationFlowEndToEndTest {
             val outcome = flow.handleWalletResponse(started.id, answer(wallet, parametersOf(started.qrPayload), ofAge))
             assertAge(outcome.outcome, ofAge)
             assertAge(flow.awaitOutcome(started.id, started.pollToken), ofAge)
+            assertThat(isOver18(flow.awaitOutcome(started.id, started.pollToken))).isEqualTo(ofAge)
+            assertThat(isOver18(flow.awaitOutcome(started.id, PollToken("another")))).isFalse()
         }
     }
 
@@ -121,6 +126,11 @@ class AgeVerificationFlowEndToEndTest {
         assertThat((flow.handleWalletResponse(second.id, moved).outcome as FlowOutcome.Rejected).reason)
             .isEqualTo(RejectionReason.INVALID_KEY_BINDING)
     }
+
+    /** As the README has it. */
+    private fun isOver18(outcome: FlowOutcome): Boolean =
+        outcome is FlowOutcome.Verified &&
+            (outcome.claims.claims["eu.europa.ec.av.1"] as? JsonObject)?.get("age_over_18") == JsonPrimitive(true)
 
     private fun trusting(wallet: TestWallet) =
         listOf(X509TrustAnchor(MdocFixtures.javaCertificate(wallet.issuerCertificate), setOf(DOC_TYPE)))

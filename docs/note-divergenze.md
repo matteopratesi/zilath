@@ -45,6 +45,27 @@ not been run yet.
 - Wallet **authorization error responses** are posted to the same `response_uri` and the RP
   must acknowledge them with HTTP 200 (`direct_post` semantics).
 
+## Age verification: the AltID guide and what the app does
+
+Observed on 2026-12-18 with the app "AltID StableTest", build 1.3.0, against the guide "Technical
+Integration: AltID", version 1.0.2.
+
+- **`vp_token` is JSON on the wire.** The example in the guide's Appendix F has the DeviceResponse
+  alone in the form parameter. The app posts `{"proof_of_age":["…"]}`, which is what OpenID4VP 1.0
+  §8.1 and Annex A of the profile have. `AgeVerificationFlow` accepts the JSON alone.
+- **The example of Appendix F does not verify.** Its device signature is not one over the request
+  printed with it; the two probably come from different sessions. The tests hold the verifier to
+  that: every check before the device signature passes, and that one fails.
+- **The issuer's certificate is the trust anchor.** Table 13 lists the certificates that sign the
+  attestations, not a CA above them. The test one is self-signed and says `CA:FALSE`; it carries
+  the extended key usages of a TLS server and client, and none of a document signer. So the
+  library cannot ask a signer for an extended key usage, and pinning the certificate is the way
+  to trust AltID alone.
+- **The request does not say which formats the verifier takes.** OpenID4VP 1.0 has a verifier send
+  `vp_formats_supported` in `client_metadata` when the wallet cannot know it otherwise. The
+  example request of Annex A sends no `client_metadata`, and neither does `AgeVerificationFlow`:
+  the profile has one format, and AltID answered a request without it.
+
 ## Known gaps on our side
 
 1. **Same-device flow**: implemented in the library — `FlowMode.SAME_DEVICE`

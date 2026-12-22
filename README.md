@@ -15,8 +15,9 @@ within half a minute of it. The signed receipt a venue may keep carries no claim
 Wallet behavior is a pluggable **profile**: the Italian **IT-Wallet** profile is the
 default and the most complete (signed JAR, encrypted `direct_post.jwt`, OpenID
 Federation trust), and an **ARF baseline** profile targets EUDI wallets in any member
-state. The European Disability Card — the launch use case — is itself an EU instrument
-(Directive (EU) 2024/2841, mutual recognition from June 2028).
+state. A flow of its own asks for a **Proof of Age** under the EU Age Verification
+Profile ([below](#age-verification)). The European Disability Card — the launch use case —
+is itself an EU instrument (Directive (EU) 2024/2841, mutual recognition from June 2028).
 
 Born for accessibility rights: letting a person with a disability prove an entitlement
 (companion ticket, priority access) online without ever sending health documents to anyone.
@@ -48,7 +49,8 @@ Born for accessibility rights: letting a person with a disability prove an entit
 | Module | Purpose |
 |---|---|
 | `verifier-core` | Pure JVM credential verification (SD-JWT VC). No framework; network I/O only through the fetcher you inject. |
-| `verifier-openid4vp` | Relying-party flow: transactions, request JWT, `direct_post`, replay protection. |
+| `verifier-openid4vp` | Relying-party flows: transactions, request JWT, `direct_post`, replay protection. One for SD-JWT VC credentials, one for the EU Age Verification Profile. |
+| `verifier-mdoc` | Verification of ISO/IEC 18013-5 mdocs and X.509 issuer trust, on Multipaz. Only age verification needs it. Not published yet. |
 | `verifier-trust-itwallet` | OpenID Federation trust chain evaluation, `metadata_policy`. |
 | `verifier-spring-boot-starter` | Spring Boot auto-configuration and endpoints. |
 | `demo-checkout` | Demo app: fake event checkout unlocking a companion ticket. |
@@ -122,6 +124,63 @@ checks the value itself.
 query without `claims`, what the holder disclosed, plus `iss` and `vct`. Nothing else: not
 what a wallet disclosed beyond the request, not an issuer's plaintext claim nobody asked for,
 never the issuer envelope (`iat`, `exp`, `cnf`, `status` and the rest).
+
+### Age verification
+
+`AgeVerificationFlow` asks a wallet whether its holder is over 18, and for nothing else, under
+the EU Age Verification Profile: the request travels whole in an `av://` link, unsigned, and
+the wallet posts back an mdoc, which `verifier-mdoc` verifies. **It is on `main` and in no
+release yet.** The tests replay a response from one wallet, the test app of the Danish AltID,
+which gave it on 2026-12-18 to a request of the same shape (what that does not show:
+[SECURITY.md](SECURITY.md#production-readiness)).
+
+```kotlin
+val issuers = X509TrustAnchor.fromPem(issuerPem, docTypes = setOf("eu.europa.ec.av.1"))
+val flow =
+    AgeVerificationFlow.withInMemoryStore(
+        AgeVerificationConfiguration(
+            responseUriBase = "https://shop.example/age/response",
+            trustEvaluator = X509TrustEvaluator(issuers, clock),
+        ),
+        MdocCredentialVerifier(),
+        clock,
+    )
+
+val started = flow.start(PresentationRequest.forAgeOver(18))
+// started.qrPayload is the link: a QR code, or something to tap on the phone with the wallet.
+```
+
+**`Verified` does not mean old enough.** It means that the document is genuine and answers this
+request; `age_over_18` may be there and be `false`. Read the value, and let only a `true` pass:
+
+```kotlin
+fun isOver18(outcome: FlowOutcome): Boolean =
+    outcome is FlowOutcome.Verified &&
+        (outcome.claims.claims["eu.europa.ec.av.1"] as? JsonObject)?.get("age_over_18") == JsonPrimitive(true)
+```
+
+The endpoint is the application's: a `POST` to `/age/response/{id}` with a form body, which goes
+to `flow.handleWalletResponse(TransactionId(id), DirectPostBody(form))`. Answer the wallet in
+JSON: 200 and `{}` for `Verified`, whatever the age, and for `WalletErrorAcknowledged`; for
+anything else 400, with a sentence for the user that is always the same, never the `detail`. The
+checkout reads the outcome with `awaitOutcome(started.id, started.pollToken)`.
+
+- **Whom to trust.** Zilath ships no trust list. For AltID the guide "Technical Integration:
+  AltID" prints the issuer certificates, one for its test environment and one for production
+  (Table 13), and asks verifiers to be ready for more than one: `fromPem` takes several. Pin
+  those certificates, not the public CA above the production one, which certifies others too.
+- **Which app answers.** `av://` is not reserved to anyone, so any app on the phone may take the
+  link. `authorizationEndpoint` puts the app link of one wallet in its place.
+- **Beside the Spring Boot starter**, declare the flow with `@Bean(defaultCandidate = false)` and
+  inject it by name (`@Qualifier`). As a plain bean it is a `VerificationFlow` like any other, and
+  the starter would step back and serve its own endpoints with it. Build its verifier and its
+  trust evaluator inside that method too: as plain beans they can end up, with no error, in the
+  starter's flow, which would then trust the issuers of the age documents or refuse every SD-JWT
+  VC. The response path must not be the starter's `/openid4vp/response`, and with Spring Security
+  it needs what the wallet endpoints [below](#with-spring-security) need.
+
+What the profile leaves undefended, above all that whoever receives the link can answer it, is
+in [SECURITY.md](SECURITY.md#boundaries-the-library-does-not-defend).
 
 ### Revocation
 
