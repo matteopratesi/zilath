@@ -28,6 +28,9 @@ dependencies {
     // Maven's nearest-wins resolution picks them whatever the declaration order.
     implementation(libs.kotlinx.coroutines.core.jvm)
     implementation(libs.kotlinx.serialization.json.jvm)
+    // For the flow with this verifier behind it: a test there would put Multipaz on the test
+    // classpath of a module that does not have it.
+    testImplementation(project(":verifier-openid4vp"))
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.assertj.core)
     testImplementation(libs.bcpkix)
