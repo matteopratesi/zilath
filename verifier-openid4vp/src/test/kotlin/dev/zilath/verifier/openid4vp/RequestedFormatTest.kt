@@ -17,9 +17,11 @@
 package dev.zilath.verifier.openid4vp
 
 import com.nimbusds.jwt.SignedJWT
+import dev.zilath.verifier.core.SdJwtVcCredentialVerifier
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatIllegalArgumentException
 import org.junit.jupiter.api.Test
 
 /** The request object announces the credential format its own query asks for. */
@@ -49,5 +51,20 @@ class RequestedFormatTest : FlowTestSupport() {
     @Test
     fun `a query for dc+sd-jwt announces that format alone`() {
         assertThat(formatsAnnouncedFor("dc+sd-jwt").keys).containsExactly("dc+sd-jwt")
+    }
+
+    @Test
+    fun `a query for an mdoc opens no transaction, in either mode`() {
+        // This flow would verify the answer as an SD-JWT VC, with no credential type to check.
+        val untouched =
+            object : TransactionStore by OptimisticTransactionStore() {
+                override fun put(transaction: Transaction) = error("a transaction was opened")
+            }
+        val flow = OpenId4VpVerificationFlow(config, SdJwtVcCredentialVerifier(), untouched, clock)
+        for (mode in FlowMode.entries) {
+            assertThatIllegalArgumentException()
+                .isThrownBy { flow.start(PresentationRequest.forAgeOver(18), mode) }
+                .withMessageContaining("mso_mdoc")
+        }
     }
 }

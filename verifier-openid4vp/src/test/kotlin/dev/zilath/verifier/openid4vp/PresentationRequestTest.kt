@@ -26,6 +26,7 @@ import kotlinx.serialization.json.jsonObject
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatIllegalArgumentException
 import org.junit.jupiter.api.Test
+import java.util.Locale
 
 class PresentationRequestTest {
     private fun query(json: String): JsonObject = Json.parseToJsonElement(json).jsonObject
@@ -285,5 +286,172 @@ class PresentationRequestTest {
                 "ced",
             )
         }
+    }
+
+    /** A single `poa` credential query for an mdoc with [meta] and [members] spliced in. */
+    private fun mdoc(
+        members: String = """"claims": [{"path": ["eu.europa.ec.av.1", "age_over_18"]}]""",
+        meta: String = """"meta": {"doctype_value": "eu.europa.ec.av.1"}""",
+    ): JsonObject {
+        val all = listOf(""""id": "poa"""", """"format": "mso_mdoc"""", meta, members).filter { it.isNotBlank() }
+        return query("""{"credentials": [{${all.joinToString()}}]}""")
+    }
+
+    private fun assertRefused(
+        dcqlQuery: JsonObject,
+        message: String,
+    ) {
+        assertThatIllegalArgumentException()
+            .describedAs(dcqlQuery.toString())
+            .isThrownBy { PresentationRequest(dcqlQuery, "poa") }
+            .withMessageContaining(message)
+    }
+
+    @Test
+    fun `a query for an mdoc names its doctype and its elements`() {
+        val request = PresentationRequest(mdoc(), "poa")
+        assertThat(request.credentialFormat()).isEqualTo("mso_mdoc")
+        assertThat(request.expectedDocType()).isEqualTo("eu.europa.ec.av.1")
+        assertThat(request.expectedVcts()).isEmpty()
+        assertThat(request.requestedClaims()).isEqualTo(
+            RequestedClaims(
+                listOf(
+                    RequestedClaim(
+                        listOf(ClaimPathSegment.Key("eu.europa.ec.av.1"), ClaimPathSegment.Key("age_over_18")),
+                    ),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `a query for an SD-JWT VC names no doctype, even when its meta has one`() {
+        val meta = """"meta": {"vct_values": ["urn:ced"], "doctype_value": "org.iso.18013.5.1.mDL"}"""
+        for (format in listOf("dc+sd-jwt", "vc+sd-jwt")) {
+            val request =
+                PresentationRequest(query("""{"credentials": [{"id": "ced", "format": "$format", $meta}]}"""), "ced")
+            assertThat(request.credentialFormat()).isEqualTo(format)
+            assertThat(request.expectedDocType()).isNull()
+            assertThat(request.expectedVcts()).containsExactly("urn:ced")
+        }
+    }
+
+    @Test
+    fun `values and claim_sets of a query for an mdoc are read as for any other`() {
+        val request =
+            PresentationRequest(
+                mdoc(
+                    """"claims": [
+                        {"id": "a", "path": ["ns", "age_over_18"], "values": [true], "intent_to_retain": false},
+                        {"id": "b", "path": ["ns", "age_over_21"]}
+                    ],
+                    "claim_sets": [["b"], ["a"]]""",
+                ),
+                "poa",
+            )
+        val claims = request.requestedClaims()!!
+        assertThat(claims.claims.map { it.values }).containsExactly(listOf(JsonPrimitive(true)), null)
+        assertThat(claims.claimSets).containsExactly(listOf("b"), listOf("a"))
+    }
+
+    @Test
+    fun `a query for an mdoc without one doctype is refused`() {
+        assertRefused(mdoc(meta = ""), "meta must be an object")
+        assertRefused(mdoc(meta = """"meta": "eu.europa.ec.av.1""""), "meta must be an object")
+        val untyped =
+            listOf(
+                "{}",
+                """{"vct_values": ["eu.europa.ec.av.1"]}""",
+                """{"doctype_value": ""}""",
+                """{"doctype_value": " "}""",
+                """{"doctype_value": 1}""",
+                """{"doctype_value": null}""",
+                """{"doctype_value": ["eu.europa.ec.av.1"]}""",
+            )
+        for (meta in untyped) assertRefused(mdoc(meta = """"meta": $meta"""), "doctype_value")
+    }
+
+    @Test
+    fun `a query for an mdoc that names no elements, or anything but elements, is refused`() {
+        // Without claims a DCQL query asks for nothing the holder can choose to disclose
+        // (§6.4.1), and that is every element of an mdoc.
+        assertRefused(mdoc(members = ""), "must have a claims array")
+        val notElements =
+            listOf(
+                """["age_over_18"]""",
+                """["eu.europa.ec.av.1", "age_over_18", "x"]""",
+                """["eu.europa.ec.av.1", 0]""",
+                """["eu.europa.ec.av.1", null]""",
+            )
+        for (path in notElements) {
+            assertRefused(mdoc(""""claims": [{"path": ["ns", "ok"]}, {"path": $path}]"""), "a namespace and an element")
+        }
+    }
+
+    @Test
+    fun `a query for an mdoc that announces it will retain the values is refused`() {
+        for (intent in listOf("true", "null", "0", "\"false\"")) {
+            val claims = """"claims": [{"path": ["ns", "a"]}, {"path": ["ns", "b"], "intent_to_retain": $intent}]"""
+            assertRefused(mdoc(claims), "intent_to_retain")
+        }
+    }
+
+    @Test
+    fun `what is refused for any query is refused for an mdoc too`() {
+        val claims = """"claims": [{"path": ["ns", "a"]}]"""
+        assertRefused(mdoc("""$claims, "multiple": true"""), "multiple")
+        assertRefused(mdoc("""$claims, "trusted_authorities": []"""), "trusted_authorities")
+        assertRefused(mdoc("""$claims, "require_cryptographic_holder_binding": false"""), "holder_binding")
+    }
+
+    @Test
+    fun `forAgeOver is the query of the Age Verification Profile, byte for byte`() {
+        // Annex A, the dcql_query parameter of its example, percent-decoded.
+        val profile =
+            """{"credentials":[{"id":"proof_of_age","format":"mso_mdoc",""" +
+                """"meta":{"doctype_value":"eu.europa.ec.av.1"},""" +
+                """"claims":[{"path":["eu.europa.ec.av.1","age_over_18"]}]}]}"""
+        assertThat(PresentationRequest.forAgeOver(18).dcqlQuery.toString()).isEqualTo(profile)
+        assertThat(PresentationRequest.forAgeOver(18).credentialQueryId).isEqualTo("proof_of_age")
+        assertThat(PresentationRequest.forAgeOver(18, "age").credentialQueryId).isEqualTo("age")
+    }
+
+    @Test
+    fun `an age is asked for with two ASCII digits, whatever the locale`() {
+        val asked = { age: Int -> askedElement(PresentationRequest.forAgeOver(age)) }
+        val locale = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("ar-EG-u-nu-arab"))
+            assertThat(listOf(1, 9, 10, 67, 99).map(asked))
+                .containsExactly("age_over_01", "age_over_09", "age_over_10", "age_over_67", "age_over_99")
+        } finally {
+            Locale.setDefault(locale)
+        }
+        for (age in listOf(-18, 0, 100)) {
+            assertThatIllegalArgumentException().isThrownBy { PresentationRequest.forAgeOver(age) }
+        }
+    }
+
+    @Test
+    fun `forDocType asks for each element in its namespace, and for at least one`() {
+        val elements = listOf("org.iso.18013.5.1" to "family_name", "org.example" to "level")
+        val request = PresentationRequest.forDocType("org.iso.18013.5.1.mDL", elements, "mdl")
+        assertThat(request.expectedDocType()).isEqualTo("org.iso.18013.5.1.mDL")
+        assertThat(request.requestedClaims()!!.claims.map { it.path }).containsExactly(
+            listOf(ClaimPathSegment.Key("org.iso.18013.5.1"), ClaimPathSegment.Key("family_name")),
+            listOf(ClaimPathSegment.Key("org.example"), ClaimPathSegment.Key("level")),
+        )
+        assertThatIllegalArgumentException().isThrownBy { PresentationRequest.forDocType("doc", emptyList(), "mdl") }
+        assertThatIllegalArgumentException().isThrownBy { PresentationRequest.forDocType(" ", elements, "mdl") }
+    }
+
+    private fun askedElement(request: PresentationRequest): String {
+        val path =
+            request
+                .requestedClaims()!!
+                .claims
+                .single()
+                .path
+        return (path.last() as ClaimPathSegment.Key).name
     }
 }

@@ -31,6 +31,9 @@ import java.time.Clock
  * response is rejected as [RejectionReason.REPLAY] without touching the stored
  * outcome, and the checkout keeps polling the first result.
  *
+ * It serves SD-JWT VC only: [start] refuses a request for an mdoc, whose device signature
+ * covers a session transcript this flow does not build.
+ *
  * [close] closes the store only when the flow created it ([withInMemoryStore]); a store
  * passed to the constructor is its owner's to close. A Spring bean of this class is closed
  * with its application context.
@@ -53,6 +56,7 @@ class OpenId4VpVerificationFlow(
         request: PresentationRequest,
         mode: FlowMode,
     ): StartedTransaction {
+        require(request.credentialFormat() != MSO_MDOC) { "this flow does not verify mso_mdoc presentations" }
         require(mode == FlowMode.CROSS_DEVICE || config.endpoints.sameDeviceCallbackBase != null) {
             "same-device transactions need RpEndpoints.sameDeviceCallbackBase"
         }

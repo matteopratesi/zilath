@@ -49,6 +49,9 @@ interface VerificationFlow {
      * Each call also allocates server-side state for the time to live, on behalf of
      * whoever reached the page that calls it: rate-limit it or bind it to a session. The
      * default store refuses beyond its capacity with [TooManyTransactionsException].
+     *
+     * A flow serves the credential formats it has a protocol and a verifier for, and refuses
+     * a [request] for another with [IllegalArgumentException].
      */
     fun start(
         request: PresentationRequest,
@@ -232,10 +235,13 @@ data class PollToken(
  * The query is read when the request is constructed, and a query this library cannot
  * evaluate is refused there with [IllegalArgumentException]: no `credentials` array, not
  * exactly one credential query, one not named [credentialQueryId], a `format` other than
- * `dc+sd-jwt` (or the pre-1.0 `vc+sd-jwt`), no `meta` object with a non-empty `vct_values`,
+ * `dc+sd-jwt` (or the pre-1.0 `vc+sd-jwt`) and `mso_mdoc`, no `meta` object with the credential
+ * type, which is a non-empty `vct_values` or, for an mdoc, a `doctype_value`,
  * `credential_sets`, `multiple: true`, `trusted_authorities`,
  * `require_cryptographic_holder_binding: false`, or `claims`/`claim_sets` that do not follow
- * OpenID4VP 1.0 §6 and §7. Before the fourth internal review such a query passed
+ * OpenID4VP 1.0 §6 and §7. For an mdoc also: no `claims`, a path that is not a namespace and an
+ * element, or `intent_to_retain: true`: this library does not ask on behalf of an application
+ * that keeps the values. Before the fourth internal review such a query passed
  * [VerificationFlow.start], reached the wallet inside the signed request, and then failed
  * every response as an internal error; a query asking for two credentials verified one and
  * ignored the other; and one without `vct_values` switched the credential type check off.
@@ -249,13 +255,21 @@ data class PresentationRequest(
     // Read once, here, so that construction is the validation. Not constructor properties:
     // equality and copies stay those of the query itself.
     private val credentialQuery: JsonObject = credentialQueryOf(dcqlQuery, credentialQueryId)
-    private val vctValues: Set<String> = vctValuesOf(credentialQuery)
-    private val claims: RequestedClaims? = requestedClaimsOf(credentialQuery)
+    private val format: String = checkNotNull(credentialFormatOf(credentialQuery))
+    private val docType: String? = if (format == MSO_MDOC) docTypeOf(credentialQuery) else null
+    private val vctValues: Set<String> = if (docType == null) vctValuesOf(credentialQuery) else emptySet()
+    private val claims: RequestedClaims? =
+        if (docType == null) requestedClaimsOf(credentialQuery) else requestedElementsOf(credentialQuery)
+
+    /** The `format` of the credential query: `dc+sd-jwt`, `vc+sd-jwt` or `mso_mdoc`. */
+    fun credentialFormat(): String = format
 
     /**
      * The credential types this request will accept, read back out of the DCQL query's
-     * `meta.vct_values` for the credential query this request names: never empty, since a
-     * query without them is refused.
+     * `meta.vct_values` for the credential query this request names. Never empty for an SD-JWT
+     * VC, since a query without them is refused, and **always empty for an mdoc**, which has a
+     * doctype instead: see [expectedDocType]. An SD-JWT VC verifier given an empty set checks
+     * no type, so whoever builds the verification context looks at [credentialFormat] first.
      *
      * The query is the statement of what was asked for; deriving the check from it means
      * the two cannot drift apart.
@@ -263,9 +277,16 @@ data class PresentationRequest(
     fun expectedVcts(): Set<String> = vctValues
 
     /**
+     * The doctype this request asks for, from the credential query's `meta.doctype_value`, for
+     * [dev.zilath.verifier.core.MdocRequestBinding.docType]. Null unless the request is for an
+     * mdoc, and then never null.
+     */
+    fun expectedDocType(): String? = docType
+
+    /**
      * The claims this request asks for, from the credential query's `claims` and
      * `claim_sets`, for [dev.zilath.verifier.core.VerificationContext.requestedClaims].
-     * Null when the query names no claims.
+     * Null when the query names no claims; a query for an mdoc always names some.
      */
     fun requestedClaims(): RequestedClaims? = claims
 
@@ -301,6 +322,60 @@ data class PresentationRequest(
                 }
             return PresentationRequest(dcql, credentialQueryId)
         }
+
+        /**
+         * DCQL query for an mdoc of type [docType]: each of [elements] is a namespace and the
+         * name of an element in it, and there must be at least one.
+         */
+        fun forDocType(
+            docType: String,
+            elements: List<Pair<String, String>>,
+            credentialQueryId: String,
+        ): PresentationRequest {
+            val dcql =
+                buildJsonObject {
+                    putJsonArray("credentials") {
+                        addJsonObject {
+                            put("id", credentialQueryId)
+                            put("format", MSO_MDOC)
+                            putJsonObject("meta") { put("doctype_value", docType) }
+                            putJsonArray("claims") {
+                                elements.forEach { (namespace, element) ->
+                                    addJsonObject {
+                                        putJsonArray("path") {
+                                            add(namespace)
+                                            add(element)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            return PresentationRequest(dcql, credentialQueryId)
+        }
+
+        /**
+         * Asks a Proof of Age (doctype `eu.europa.ec.av.1`) for one element, `age_over_NN`, with
+         * [age] between 1 and 99 as its two digits. For 18 it is, byte for byte, the query of the
+         * example in Annex A of the EU Age Verification Profile.
+         *
+         * Under that profile every Proof of Age has `age_over_18`, and other ages are the issuer's
+         * choice: an attestation without the element for [age] does not answer the request. The
+         * value may be true or **false**, and a presentation with either verifies: what it grants
+         * is the application's decision.
+         */
+        fun forAgeOver(
+            age: Int,
+            credentialQueryId: String = "proof_of_age",
+        ): PresentationRequest {
+            require(age in AGES) { "age_over_NN takes an age between ${AGES.first} and ${AGES.last}" }
+            // Not String.format: its digits are those of the default locale.
+            val element = "age_over_" + age.toString().padStart(2, '0')
+            return forDocType(PROOF_OF_AGE_DOC_TYPE, listOf(PROOF_OF_AGE_DOC_TYPE to element), credentialQueryId)
+        }
+
+        private val AGES = 1..99
 
         /**
          * Minimal query for the test PID: given name and family name only. The vct is
