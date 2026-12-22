@@ -51,6 +51,14 @@ that can silently let something through.
   constraints of the certificate it ends at. A document with a `status` is rejected, since no
   status is checked for an mdoc yet. **Not released**: no flow asks for an mdoc yet, and the
   module is not part of any published version.
+- `PresentationRequest` accepts a DCQL query for an mdoc (`mso_mdoc`), which it used to refuse.
+  Such a query must have a `meta.doctype_value` and `claims`, each path a namespace and an
+  element; `intent_to_retain: true` is refused. New: `credentialFormat()`, `expectedDocType()`,
+  `forDocType(...)` and `forAgeOver(...)`, the query for a Proof of Age of the EU Age
+  Verification Profile. For an mdoc `expectedVcts()` is empty, where it never was before: code
+  that builds its own `VerificationContext` from a request must look at `credentialFormat()`.
+  **No flow serves these requests yet**: `OpenId4VpVerificationFlow.start` refuses them with
+  `IllegalArgumentException`.
 
 ## [0.5.0] — 2026-10-16
 

@@ -66,8 +66,8 @@ internal fun credentialQueryOf(
     require(multiple == null || multiple.isJsonBoolean(false)) {
         "dcql_query multiple presentations are not supported: only one presentation is verified"
     }
-    require((query["format"] as? JsonPrimitive)?.takeIf { it.isString }?.content in SD_JWT_VC_FORMATS) {
-        "dcql_query format must be dc+sd-jwt (or the pre-1.0 vc+sd-jwt): only SD-JWT VC presentations are verified"
+    require(credentialFormatOf(query) in REQUESTABLE_FORMATS) {
+        "dcql_query format must be dc+sd-jwt (or the pre-1.0 vc+sd-jwt) or mso_mdoc: no other is verified"
     }
     // Members that ask the wallet for something the response side would then not check. The
     // wallet would choose, or leave unbound, on the strength of a condition nobody verifies.
@@ -81,18 +81,23 @@ internal fun credentialQueryOf(
     return query
 }
 
+/** The `format` of [credentialQuery], or null when it is not a string. */
+internal fun credentialFormatOf(credentialQuery: JsonObject): String? =
+    (credentialQuery["format"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
 /** A JSON boolean of [value]: not the string "true", not a number. */
-private fun JsonElement.isJsonBoolean(value: Boolean): Boolean =
+internal fun JsonElement.isJsonBoolean(value: Boolean): Boolean =
     this is JsonPrimitive && !isString && booleanOrNull == value
 
 /**
  * The credential formats a request may name. `dc+sd-jwt` is OpenID4VP 1.0's (Appendix
  * B.3.1). `vc+sd-jwt` is the identifier of the drafts before it, which wallets of those
  * drafts ask with: kept because what comes back is the same SD-JWT VC, verified the same
- * way, and the verifier accepts the `vc+sd-jwt` typ those credentials carry. Every other
- * format — mdoc, JWT or JSON-LD credentials — is one the verifier cannot read.
+ * way, and the verifier accepts the `vc+sd-jwt` typ those credentials carry. `mso_mdoc` is
+ * the ISO/IEC 18013-5 mdoc (Appendix B.2), for a flow that has a verifier for it. Every other
+ * format — JWT or JSON-LD credentials — is one no verifier here can read.
  */
-private val SD_JWT_VC_FORMATS = setOf("dc+sd-jwt", "vc+sd-jwt")
+private val REQUESTABLE_FORMATS = setOf("dc+sd-jwt", "vc+sd-jwt", MSO_MDOC)
 
 /**
  * The credential types [credentialQuery] accepts, from `meta.vct_values`: never empty.
