@@ -26,6 +26,8 @@ import dev.zilath.verifier.core.VerificationResult
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import java.time.Duration
 
 /** Expiry is the flow's: nothing of a transaction is handed out, or kept readable, past its time to live. */
@@ -261,6 +263,75 @@ class FlowExpiryTest : FlowTestSupport() {
             assertThat(slowFlow.awaitOutcome(started.id, started.pollToken)).isEqualTo(FlowOutcome.Expired)
         }
     }
+
+    @ParameterizedTest
+    @EnumSource(FlowMode::class)
+    fun `a verification that ends after the store has removed the transaction hands out nothing`(mode: FlowMode) {
+        // A shared store may remove an entry at its expiry (property 6). The verification it
+        // was waiting for then found no entry to record into, and its claims were returned to
+        // the caller as if the transaction were still open.
+        val shared = RetainingTransactionStore()
+        lateinit var id: TransactionId
+        val slow =
+            endingWith {
+                clock.advance(config.transactionTimeToLive.plusSeconds(1))
+                shared.remove(id)
+            }
+        val slowFlow = OpenId4VpVerificationFlow(config, slow, shared, clock)
+        val started = slowFlow.start(PresentationRequest.forTestPid("urn:zilath:test:entitlement"), mode)
+        id = started.id
+
+        val handled = slowFlow.handleWalletResponse(id, walletBody(started, source = slowFlow))
+
+        assertThat(handled).isEqualTo(HandledResponse(FlowOutcome.Expired))
+        assertThat(shared.get(id)).isNull()
+    }
+
+    @ParameterizedTest
+    @EnumSource(FlowMode::class)
+    fun `an outcome written just after the store's sweep does not stay in the expired entry`(mode: FlowMode) {
+        // The sweep redacts an entry once. An outcome whose instant was read before expiry and
+        // which was written after that sweep stayed there, claims and all, until the entry was
+        // removed a minute later: nothing read it, but the promise is that it is not kept.
+        val inMemory = InMemoryTransactionStore(clock)
+        var verified = false
+        val sweptFirst =
+            object : TransactionStore by inMemory {
+                override fun compareAndUpdate(
+                    id: TransactionId,
+                    update: (Transaction) -> Transaction,
+                ): Transaction? {
+                    if (verified) {
+                        verified = false
+                        clock.advance(config.transactionTimeToLive.plusSeconds(1))
+                        inMemory.sweepExpired()
+                    }
+                    return inMemory.compareAndUpdate(id, update)
+                }
+            }
+        val sweptFlow = OpenId4VpVerificationFlow(config, endingWith { verified = true }, sweptFirst, clock)
+        val started = sweptFlow.start(PresentationRequest.forTestPid("urn:zilath:test:entitlement"), mode)
+
+        val handled = sweptFlow.handleWalletResponse(started.id, walletBody(started, source = sweptFlow))
+
+        assertThat(handled).isEqualTo(HandledResponse(FlowOutcome.Expired))
+        val stored = checkNotNull(inMemory.get(started.id))
+        // Expired is what redaction leaves of a verification, and of nothing else.
+        assertThat(stored.outcome).isEqualTo(FlowOutcome.Expired)
+        assertThat(stored.responseCodeHash).isNull()
+        inMemory.close()
+    }
+
+    /** The real verifier, with [then] happening just before it returns. */
+    private fun endingWith(then: () -> Unit) =
+        object : CredentialVerifier {
+            private val real = SdJwtVcCredentialVerifier()
+
+            override fun verify(
+                presentation: RawPresentation,
+                ctx: VerificationContext,
+            ): VerificationResult = real.verify(presentation, ctx).also { then() }
+        }
 
     @Test
     fun `every call that finds a transaction expired redacts it`() {

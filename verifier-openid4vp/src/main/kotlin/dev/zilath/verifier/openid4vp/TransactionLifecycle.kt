@@ -249,7 +249,12 @@ internal class TransactionLifecycle(
      * a slow trust evaluator — is not recorded: its redaction is stored instead, and the
      * answer is Expired (an error is still acknowledged). The fourth internal review's
      * follow-up found the outcome, claims and all, written into the expired entry, to stay
-     * there until something next read it.
+     * there until something next read it. The same answer is owed when the store has removed
+     * the expired entry in the meantime: there is nothing to record into, and no claim leaves.
+     *
+     * The clock is read again once the update has returned. The transaction may expire, and
+     * the store redact it, between the first reading and the update, which then writes the
+     * outcome into an entry the store will not redact again: this call does it.
      */
     private fun record(
         txId: TransactionId,
@@ -259,8 +264,7 @@ internal class TransactionLifecycle(
         // A replayed response must not clobber the first, recorded outcome.
         if (before.state != TransactionState.CREATED) return HandledResponse(outcome)
         val now = clock.instant()
-        val callbackBase = sameDeviceCallbackBase?.takeIf { before.mode == FlowMode.SAME_DEVICE }
-        val code = callbackBase?.takeIf { earnsReturnTicket(outcome) }?.let { randomToken(RESPONSE_CODE_BYTES) }
+        val code = responseCodeFor(before.mode, outcome)
         val state = if (outcome is FlowOutcome.Verified) TransactionState.VERIFIED else TransactionState.REJECTED
 
         fun recordable(transaction: Transaction) =
@@ -273,13 +277,26 @@ internal class TransactionLifecycle(
                     else -> current.copy(state = state, outcome = outcome, responseCodeHash = code?.let(::secretHashOf))
                 }
             }
+        val afterwards = clock.instant()
         return when {
+            (previous ?: before).isExpired(afterwards) -> {
+                store.redactIfExpired(txId, afterwards)
+                HandledResponse(answerAfterExpiry(outcome))
+            }
             previous == null || !recordable(previous) -> HandledResponse(outcome)
-            previous.isExpired(now) -> HandledResponse(answerAfterExpiry(outcome))
             // The session id travels as the last path segment, the code as the query: the
             // callback can then reject an unknown session apart from an invalid code.
-            else -> HandledResponse(outcome, code?.let { "$callbackBase/${txId.value}?response_code=$it" })
+            else -> HandledResponse(outcome, code?.let { "$sameDeviceCallbackBase/${txId.value}?response_code=$it" })
         }
+    }
+
+    /** A fresh response code when [outcome] sends the user back to the callback, or null. */
+    private fun responseCodeFor(
+        mode: FlowMode,
+        outcome: FlowOutcome,
+    ): String? {
+        val sentBack = sameDeviceCallbackBase != null && mode == FlowMode.SAME_DEVICE && earnsReturnTicket(outcome)
+        return if (sentBack) randomToken(RESPONSE_CODE_BYTES) else null
     }
 
     private companion object {
