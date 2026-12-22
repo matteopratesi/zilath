@@ -221,6 +221,49 @@ class MdocCredentialVerifierTest {
         assertRejected(verify(valid().with("documents", Tstr("x"))), RejectionReason.MALFORMED, MdocPhrases.NO_DOCUMENT)
     }
 
+    /** A map encoded by hand from encoded values: the one way to send a key twice, since a decoded map keeps one. */
+    private fun encodedMap(vararg pairs: Pair<DataItem, ByteArray>): ByteArray {
+        check(pairs.size < 24) { "a one-byte map header holds fewer than 24 pairs" }
+        return pairs.fold(byteArrayOf((0xa0 + pairs.size).toByte())) { bytes, (key, value) ->
+            bytes + Cbor.encode(key) + value
+        }
+    }
+
+    private fun CborMap.encodedPairs(): Array<Pair<DataItem, ByteArray>> =
+        items.entries.map { it.key to Cbor.encode(it.value) }.toTypedArray()
+
+    private fun encoded(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+
+    @Test
+    fun `a map key sent twice is malformed, at the top and inside the document`() {
+        // The decoder would keep the second version, "1.0", and the response would pass.
+        val secondVersion = Tstr("version") to Cbor.encode(Tstr("1.0"))
+        val versionTwice = encodedMap(*valid().with("version", Tstr("2.0")).encodedPairs(), secondVersion)
+        assertRejected(verify(encoded(versionTwice)), RejectionReason.MALFORMED, MdocPhrases.NOT_AS_ENCODED)
+        val document = (valid().items.getValue(Tstr("documents")) as CborArray).items.single() as CborMap
+        val secondDocType = Tstr("docType") to Cbor.encode(document.items.getValue(Tstr("docType")))
+        val docTypeTwice = encodedMap(*document.encodedPairs(), secondDocType)
+        val oneDocument = byteArrayOf(0x81.toByte()) + docTypeTwice
+        val response = encodedMap(*valid().with("documents", null).encodedPairs(), Tstr("documents") to oneDocument)
+        assertRejected(verify(encoded(response)), RejectionReason.MALFORMED, MdocPhrases.NOT_AS_ENCODED)
+    }
+
+    @Test
+    fun `an item not in its shortest form is malformed too, which is what refusing a key sent twice costs`() {
+        // Status 0 with a one-byte argument, 0x18 0x00, where the shortest form is 0x00.
+        val bytes = Cbor.encode(valid())
+        val status = Cbor.encode(Tstr("status")) + byteArrayOf(0x00)
+        val at = bytes.indexOfSlice(status)
+        check(at >= 0) { "the response has a status of 0" }
+        val longer =
+            bytes.copyOfRange(0, at + status.size - 1) + byteArrayOf(0x18, 0x00) +
+                bytes.copyOfRange(at + status.size, bytes.size)
+        assertRejected(verify(encoded(longer)), RejectionReason.MALFORMED, MdocPhrases.NOT_AS_ENCODED)
+    }
+
+    private fun ByteArray.indexOfSlice(slice: ByteArray): Int =
+        (0..size - slice.size).firstOrNull { start -> slice.indices.all { this[start + it] == slice[it] } } ?: -1
+
     @Test
     fun `a member that is not expected is malformed, whether its name is text or not`() {
         assertRejected(verify(valid().with("extra", Tstr("x"))), RejectionReason.MALFORMED, MdocPhrases.UNKNOWN_MEMBER)

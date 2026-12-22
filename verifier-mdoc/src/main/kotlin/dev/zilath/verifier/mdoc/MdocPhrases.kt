@@ -27,6 +27,7 @@ internal object MdocPhrases {
     const val TOO_LONG = "presentation exceeds the size limit"
     const val NOT_BASE64URL = "the DeviceResponse is not base64url"
     const val NOT_CBOR = "the DeviceResponse is not CBOR"
+    const val NOT_AS_ENCODED = "the DeviceResponse has a map key sent twice or an encoding that is not accepted"
     const val NOT_A_DEVICE_RESPONSE = "the DeviceResponse lacks version, status or documents"
     const val UNKNOWN_MEMBER = "the DeviceResponse has an unexpected member"
     const val UNSUPPORTED_VERSION = "only DeviceResponse version 1.0 is supported"

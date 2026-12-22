@@ -30,8 +30,9 @@ import dev.zilath.verifier.core.RejectionReason
  */
 internal interface MdocEngine {
     /**
-     * Decodes [deviceResponse] and checks its structure, without checking any signature: a
-     * DeviceResponse version "1.0" with status 0 and exactly one document, and nothing else.
+     * Decodes [deviceResponse] and checks its structure, without checking any signature: CBOR
+     * with no map key sent twice, a DeviceResponse version "1.0" with status 0 and exactly one
+     * document, and nothing else.
      *
      * @throws MdocRejection for each defect of the input it looks for. Any other exception is a
      *   defect it did not look for, which the verifier reports as a DeviceResponse that does not

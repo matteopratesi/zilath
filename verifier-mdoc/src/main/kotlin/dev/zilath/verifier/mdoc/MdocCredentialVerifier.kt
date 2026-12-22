@@ -33,7 +33,8 @@ import java.util.Base64
  * 1. the context carries an [VerificationContext.mdocBinding], without which a response cannot
  *    be tied to its request;
  * 2. the presentation is within [VerificationContext.presentationLimits], before it is decoded;
- * 3. it is base64url, of at most [maxDeviceResponseBytes] bytes, and CBOR;
+ * 3. it is base64url, of at most [maxDeviceResponseBytes] bytes, and CBOR with no map key sent
+ *    twice;
  * 4. it is a DeviceResponse version "1.0" with status 0 and one document ([MdocEngine.read]);
  * 5. the issuer signature and the device signature use ES256, ES384 or ES512, each on the curve
  *    its hash goes with ([isAcceptedAlgorithm]); a document with no device signature, or with a

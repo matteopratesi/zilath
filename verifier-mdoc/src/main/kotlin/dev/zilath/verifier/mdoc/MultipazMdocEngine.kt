@@ -41,7 +41,12 @@ import org.multipaz.mdoc.response.MdocDocument
  *
  * The CBOR decoder refuses nesting deeper than 100 and bytes left over after the item. It
  * builds arrays and maps one item at a time, so a length the input declares allocates
- * nothing before the items are there. The structure of the DeviceResponse is checked here,
+ * nothing before the items are there. Of a map key that comes twice it keeps the last value,
+ * a kind of decoder RFC 8949 §5.6 says suits only data that cannot be attacked: so the decoded
+ * item is encoded again, and must give back the bytes received. That refuses a key sent twice
+ * anywhere outside the byte strings that carry embedded CBOR, and also any encoding other than
+ * the one Multipaz writes, such as an integer in a longer form than it needs, which RFC 8949
+ * §4.1 does not forbid a wallet to send. The structure of the DeviceResponse is checked here,
  * on the decoded item, before Multipaz parses the document: Multipaz would parse every
  * kind of document the response carries, and accept a version other than "1.0".
  *
@@ -58,6 +63,9 @@ internal class MultipazMdocEngine : MdocEngine {
             } catch (ignored: IllegalArgumentException) {
                 reject(RejectionReason.MALFORMED, MdocPhrases.NOT_CBOR)
             }
+        if (!Cbor.encode(root).contentEquals(deviceResponse)) {
+            reject(RejectionReason.MALFORMED, MdocPhrases.NOT_AS_ENCODED)
+        }
         val documentItem = singleDocumentOf(root)
         val document = runBlocking { MdocDocument.fromDataItem(documentItem) }
         val chain = certificateChainOf(document.issuerAuth)
