@@ -20,6 +20,7 @@ import com.nimbusds.jose.jwk.Curve
 import com.nimbusds.jose.jwk.ECKey
 import dev.zilath.verifier.core.IssuerTrustInput
 import dev.zilath.verifier.core.TrustDecision
+import dev.zilath.verifier.mdoc.MdocFixtures.resource
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
@@ -507,7 +508,4 @@ class X509TrustEvaluatorTest {
         val broken = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
         assertThatThrownBy { X509TrustAnchor.fromPem(broken) }.isInstanceOf(IllegalArgumentException::class.java)
     }
-
-    private fun resource(name: String): String =
-        requireNotNull(javaClass.classLoader.getResourceAsStream(name)) { name }.use { String(it.readBytes()) }
 }

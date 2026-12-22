@@ -114,6 +114,7 @@ internal class TestWallet(
             issuerItems(mapOf(binding.docType to mapOf("age_over_18" to Simple.TRUE))),
         sentItems: Map<String, List<ByteArray>> = items,
         deviceElements: Map<String, Map<String, DataItem>> = emptyMap(),
+        deviceNamespacesAuthorized: List<String> = deviceElements.keys.toList(),
         signedAt: Instant = SIGNED_AT,
         validFrom: Instant = signedAt,
         validUntil: Instant = VALID_UNTIL,
@@ -139,7 +140,7 @@ internal class TestWallet(
                     digestAlgorithm = Algorithm.SHA256,
                     valueDigests = valueDigests(items),
                     deviceKey = if (msoDeviceKey) deviceKey.publicKey else null,
-                    deviceKeyAuthorizedNamespaces = deviceElements.keys.toList(),
+                    deviceKeyAuthorizedNamespaces = deviceNamespacesAuthorized,
                 ).toDataItem() as CborMap
             val signedMso = if (status == null) mso else mso.with("status", status)
             val x5chainHeader: Map<CoseLabel, DataItem> = mapOf(Cose.COSE_LABEL_X5CHAIN.toCoseLabel to x5chainValue)

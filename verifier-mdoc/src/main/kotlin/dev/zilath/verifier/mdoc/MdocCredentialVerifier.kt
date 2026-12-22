@@ -78,6 +78,13 @@ import java.util.Base64
  * Whether the signer's certificate is valid now, rather than when it signed, is for the
  * [TrustEvaluator] to say: [X509TrustEvaluator] checks it, one that only pins keys may not.
  *
+ * The certificates the document carries also have to pass the validation of the mdoc library
+ * underneath, whatever the evaluator says of them. Not supported: a chain with a critical extension
+ * other than key usage, basic constraints, extended key usage and subject alternative name in any
+ * of its certificates. That includes a CA with name constraints, which RFC 5280 has marked critical.
+ * Such a document is rejected with [RejectionReason.INVALID_ISSUER_SIGNATURE] even when the
+ * evaluator trusts its issuer, and no choice of anchor changes that.
+ *
  * Every rejection's `detail` is one of the fixed `MdocPhrases`, except the reason the evaluator
  * gives for not trusting an issuer, which is cut and made printable. An exception about the
  * response is a rejection too; an interruption of the thread, a cancellation and an `Error` are

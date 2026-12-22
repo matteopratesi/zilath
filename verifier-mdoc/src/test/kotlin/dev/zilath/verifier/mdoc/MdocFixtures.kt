@@ -56,6 +56,9 @@ internal object MdocFixtures {
             responseUri = "https://verifier.example/response/tx1",
         )
 
+    fun resource(name: String): String =
+        requireNotNull(javaClass.classLoader.getResourceAsStream(name)) { name }.use { String(it.readBytes()) }
+
     fun claim(
         namespace: String,
         element: String,
