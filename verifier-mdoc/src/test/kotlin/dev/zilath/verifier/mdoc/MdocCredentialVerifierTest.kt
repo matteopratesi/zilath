@@ -334,6 +334,15 @@ class MdocCredentialVerifierTest {
     }
 
     @Test
+    fun `a response built with no algorithm carries none, so the missing cases test a missing alg`() {
+        val engine = MultipazMdocEngine()
+        val noIssuerAlgorithm = engine.read(Cbor.encode(wallet.deviceResponse(binding, nonce, issuerAlgorithm = null)))
+        assertThat(noIssuerAlgorithm.issuerAlgorithm).isNull()
+        val noDeviceAlgorithm = engine.read(Cbor.encode(wallet.deviceResponse(binding, nonce, deviceAlgorithm = null)))
+        assertThat((noDeviceAlgorithm.deviceAuthentication as DeviceAuthentication.Signature).algorithm).isNull()
+    }
+
+    @Test
     fun `a certificate chain in both headers is refused, since the two could differ`() {
         assertRejected(
             verify(wallet.deviceResponse(binding, nonce, x5chain = X5chainPlace.BOTH)),

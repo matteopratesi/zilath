@@ -32,6 +32,7 @@ import org.multipaz.cbor.toDataItem
 import org.multipaz.cose.Cose
 import org.multipaz.cose.CoseLabel
 import org.multipaz.cose.CoseMac0
+import org.multipaz.cose.CoseSign1
 import org.multipaz.cose.toCoseLabel
 import org.multipaz.crypto.Algorithm
 import org.multipaz.crypto.AsymmetricKey
@@ -156,7 +157,8 @@ internal class TestWallet(
                 includeMessageInPayload = true,
                 protectedHeaders = algorithmHeader(algorithm) + protectedX5chain,
                 unprotectedHeaders = if (inUnprotected) x5chainHeader else emptyMap(),
-            ).toDataItem()
+            ).withAlgorithmOnlyIfGiven(algorithm)
+            .toDataItem()
     }
 
     /** `deviceSigned`, signed over the `DeviceAuthentication` of this session, laid out as Multipaz lays it out. */
@@ -176,7 +178,9 @@ internal class TestWallet(
                 add(deviceNamespaces)
             }
         val signature =
-            Cose.coseSign1Sign(deviceKey, taggedCbor(deviceAuthentication), false, algorithmHeader(algorithm))
+            Cose
+                .coseSign1Sign(deviceKey, taggedCbor(deviceAuthentication), false, algorithmHeader(algorithm))
+                .withAlgorithmOnlyIfGiven(algorithm)
         val mac = CoseMac0(algorithmHeader(HMAC_SHA256.toDataItem()), emptyMap(), ByteArray(32), null)
         return buildCborMap {
             put("nameSpaces", deviceNamespaces)
@@ -196,6 +200,14 @@ internal class TestWallet(
 
     private fun algorithmHeader(algorithm: DataItem?): Map<CoseLabel, DataItem> =
         if (algorithm == null) emptyMap() else mapOf(Cose.COSE_LABEL_ALG.toCoseLabel to algorithm)
+
+    /**
+     * Multipaz writes the key's algorithm into a protected header that has none, so a signature
+     * asked for with no algorithm gets its `alg` taken out again. The signature no longer matches
+     * the header, which no check before the signatures looks at.
+     */
+    private fun CoseSign1.withAlgorithmOnlyIfGiven(algorithm: DataItem?): CoseSign1 =
+        if (algorithm != null) this else copy(protectedHeaders = protectedHeaders - Cose.COSE_LABEL_ALG.toCoseLabel)
 
     companion object {
         val SIGNED_AT: Instant = Instant.parse("2026-12-18T00:00:00Z")
