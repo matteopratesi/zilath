@@ -137,6 +137,21 @@ abstract class TransactionStoreContractTest {
     }
 
     @Test
+    fun `a transaction for an mdoc, without a response key, reads back equal too`() {
+        val written =
+            sampleTransaction("tx-mdoc").copy(
+                request = PresentationRequest.forAgeOver(18),
+                mode = FlowMode.CROSS_DEVICE,
+                responseCodeHash = null,
+                responseEncryptionKey = null,
+            )
+        store.put(written)
+        assertThat(store.get(written.id)).isEqualTo(written)
+        assertThat(store.compareAndUpdate(written.id) { it }).isEqualTo(written)
+        assertThat(store.get(written.id)).isEqualTo(written)
+    }
+
+    @Test
     fun `concurrent updates of one id are neither lost nor applied twice`() {
         val stored = sampleTransaction("tx-concurrent").copy(nonce = "")
         store.put(stored)
