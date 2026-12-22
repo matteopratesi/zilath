@@ -79,6 +79,8 @@ class AgeVerificationBesideTest {
             val controller = context.getBean(OpenId4VpController::class.java)
             assertThat(byAge.qrPayload).startsWith("av://?")
             assertThat(controller.requestObject(byAge.id.value)).isEqualTo(controller.requestObject("no-such-id"))
+            val byPid = checkout.starters.start(PresentationRequest.forTestPid("urn:zilath:test:entitlement"))
+            assertThat(controller.requestObject(byPid.id.value).statusCode.value()).isEqualTo(200)
         }
     }
 }

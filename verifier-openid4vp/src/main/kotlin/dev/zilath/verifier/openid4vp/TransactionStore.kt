@@ -52,10 +52,11 @@ import java.time.Instant
  *    transaction (see [Transaction]), so a store that keeps expired entries should redact
  *    them at [Transaction.expiresAt], as the in-memory one does, or remove them then.
  *
- * Flows of different kinds may share a store: each answers for the
- * transactions whose [Transaction.request] is of the kind it serves, and to it the others are
- * unknown — it neither reads nor changes them. Two relying parties may not: a flow does not
- * tell another's transactions from its own when both ask for the same kind of credential.
+ * Flows of different kinds may share a store: each answers for the transactions whose
+ * [Transaction.request] is of the kind it serves, and to it the others are unknown — it neither
+ * reads nor changes them. They share its capacity too: where a flood of starts of one kind must
+ * not turn the other away, give each flow a store. Two relying parties may not share one: a flow
+ * does not tell another's transactions from its own when both ask for the same kind of credential.
  *
  * `TransactionStoreContractTest` checks properties 1 to 5 — not retention, which a generic
  * test cannot observe without waiting on the store's own clock: extend it with a factory for

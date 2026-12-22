@@ -84,6 +84,8 @@ private fun canonicalHttpsUrl(url: String): String? =
     runCatching {
         val uri = URI(url)
         require(uri.port <= MAX_PORT)
+        // normalize() keeps a `..` with nothing before it to climb from.
+        require(".." !in uri.path.split('/'))
         val port = if (uri.port == HTTPS_PORT) -1 else uri.port
         URI("https", null, uri.host.lowercase(), port, uri.path, null, null).normalize().toASCIIString()
     }.getOrNull()
