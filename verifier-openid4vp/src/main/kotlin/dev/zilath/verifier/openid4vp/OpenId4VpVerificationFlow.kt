@@ -52,6 +52,7 @@ class OpenId4VpVerificationFlow(
             config.transactionTimeToLive,
             config.endpoints.sameDeviceCallbackBase,
             logger,
+            TransactionKind(::newTransactionEncryptionKey) { it.credentialFormat() != MSO_MDOC },
         )
 
     /** The store this flow created, and therefore closes. */
@@ -69,7 +70,7 @@ class OpenId4VpVerificationFlow(
         require(mode == FlowMode.CROSS_DEVICE || config.endpoints.sameDeviceCallbackBase != null) {
             "same-device transactions need RpEndpoints.sameDeviceCallbackBase"
         }
-        val opened = lifecycle.open(request, mode, newTransactionEncryptionKey())
+        val opened = lifecycle.open(request, mode)
         val requestUri = "${config.endpoints.requestUriBase}/${opened.id.value}"
         return StartedTransaction(opened.id, requestUri, qrPayloadOf(config, requestUri), opened.pollToken)
     }

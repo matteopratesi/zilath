@@ -55,9 +55,14 @@ internal fun tombstoneOf(outcome: FlowOutcome?): FlowOutcome? =
  * in-memory store's sweep among them. Taken for unexpired, it had a request object built
  * without its key — the static key in its place, or a failure when there is none — and a
  * response consumed it as if it were open.
+ *
+ * That holds only where transactions are [keyed]. One that never had a key gives no such sign,
+ * and needs none: redaction takes nothing from it while it is open.
  */
-internal fun Transaction.isExpiredOrRedacted(now: Instant): Boolean =
-    isExpired(now) || (state == TransactionState.CREATED && responseEncryptionKey == null)
+internal fun Transaction.isExpiredOrRedacted(
+    now: Instant,
+    keyed: Boolean,
+): Boolean = isExpired(now) || (keyed && state == TransactionState.CREATED && responseEncryptionKey == null)
 
 /**
  * Redacts the transaction [txId] in place if it has expired at [now], and returns what the

@@ -23,6 +23,17 @@ import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 
+/** What tells the transactions of one flow from those another flow keeps in the same store. */
+internal class TransactionKind(
+    /**
+     * Makes the response encryption key each transaction holds until a response consumes it, or
+     * null for a flow whose responses are not encrypted.
+     */
+    val newResponseKey: (() -> ECKey)?,
+    /** Whether a request is one the flow serves. No request may be served by two flows. */
+    val serves: (PresentationRequest) -> Boolean,
+)
+
 /**
  * The life of a transaction, from [open] to the last read of its outcome: the nonce that is
  * accepted once, the outcome that is recorded once, the poll token and the response code, and
@@ -37,16 +48,21 @@ internal class TransactionLifecycle(
     private val sameDeviceCallbackBase: String?,
     /** The flow's own, so that a failure is still logged under the public class's logger name. */
     private val logger: System.Logger,
+    private val kind: TransactionKind,
 ) {
     /**
      * Stores a new transaction for [request], with its own nonce and id, and returns its id
-     * with the token that reads its outcome.
+     * with the token that reads its outcome. A request of another [kind] is refused, and so is
+     * a same-device one without a callback: its user could never come back.
      */
     fun open(
         request: PresentationRequest,
         mode: FlowMode,
-        responseEncryptionKey: ECKey,
     ): Opened {
+        require(kind.serves(request)) { "this flow does not serve this request" }
+        require(mode == FlowMode.CROSS_DEVICE || sameDeviceCallbackBase != null) {
+            "same-device transactions need a callback"
+        }
         val id = TransactionId(randomToken(TRANSACTION_ID_BYTES))
         val nonce = randomToken(NONCE_BYTES)
         val pollToken = PollToken(randomToken(POLL_TOKEN_BYTES))
@@ -61,7 +77,7 @@ internal class TransactionLifecycle(
                 request = request,
                 pollTokenHash = secretHashOf(pollToken.value),
                 mode = mode,
-                responseEncryptionKey = responseEncryptionKey,
+                responseEncryptionKey = kind.newResponseKey?.invoke(),
             ),
         )
         return Opened(id, pollToken)
@@ -75,19 +91,19 @@ internal class TransactionLifecycle(
 
     /**
      * What [build] makes of [txId] while it still waits for a response, with the instant it was
-     * found so; null when it is unknown, expired or already answered.
+     * found so; null when it is unknown, another flow's, expired or already answered.
      */
     fun <T : Any> whileOpen(
         txId: TransactionId,
         build: (Transaction, Instant) -> T,
     ): T? {
-        val transaction = store.get(txId)
+        val transaction = store.get(txId)?.takeIf(::isOurs)
         // After the read, so that a store sweeping at its own later instant is not behind it.
         val now = clock.instant()
         return when {
             transaction == null -> null
             // Every call that finds the transaction expired redacts it: see Transaction.
-            transaction.isExpiredOrRedacted(now) -> null.also { store.redactIfExpired(txId, now) }
+            isOver(transaction, now) -> null.also { store.redactIfExpired(txId, now) }
             transaction.state != TransactionState.CREATED -> null
             else -> build(transaction, now)
         }
@@ -110,15 +126,16 @@ internal class TransactionLifecycle(
         val now = clock.instant()
         // An expired transaction's nonce is not consumed: nothing may complete it any more.
         val before =
-            store.compareAndUpdate(txId) { current ->
-                if (current.state == TransactionState.CREATED && !current.isExpiredOrRedacted(now)) {
-                    // The decryption key leaves the store with the nonce: this call decrypts
-                    // with the copy it holds, and no later response could be accepted anyway.
-                    current.copy(state = TransactionState.PRESENTED, responseEncryptionKey = null)
-                } else {
-                    current
-                }
-            } ?: return HandledResponse(FlowOutcome.Unknown)
+            store
+                .compareAndUpdate(txId) { current ->
+                    if (isOurs(current) && current.state == TransactionState.CREATED && !isOver(current, now)) {
+                        // The decryption key leaves the store with the nonce: this call decrypts
+                        // with the copy it holds, and no later response could be accepted anyway.
+                        current.copy(state = TransactionState.PRESENTED, responseEncryptionKey = null)
+                    } else {
+                        current
+                    }
+                }?.takeIf(::isOurs) ?: return HandledResponse(FlowOutcome.Unknown)
         val walletError = body.parameters["error"]?.let { walletErrorOf(it, body.parameters["error_description"]) }
         return when {
             // Expiry first, whatever was posted. An error is still acknowledged to the wallet
@@ -126,7 +143,7 @@ internal class TransactionLifecycle(
             // internal review found an error on an expired, not yet swept transaction
             // recorded as terminal, so that the checkout read "wallet error" where a valid
             // presentation next to it read "unknown". Both now read Expired.
-            before.isExpiredOrRedacted(now) -> {
+            isOver(before, now) -> {
                 store.redactIfExpired(txId, now)
                 HandledResponse(walletError ?: FlowOutcome.Expired)
             }
@@ -145,8 +162,10 @@ internal class TransactionLifecycle(
         txId: TransactionId,
         pollToken: PollToken,
     ): FlowOutcome {
+        val found = store.get(txId)?.takeIf(::isOurs) ?: return FlowOutcome.Unknown
+        // Read after the store has answered, which may take long: what it found in time is not
+        // handed out late.
         val now = clock.instant()
-        val found = store.get(txId) ?: return FlowOutcome.Unknown
         // Expiry is checked FIRST, here as on every other path, and redacts the entry
         // whoever asks. It used to come after the recorded outcome, which was returned as it
         // stood: the redaction was left to the store, so a store keeping entries past the
@@ -179,7 +198,8 @@ internal class TransactionLifecycle(
         // The code must belong to THIS transaction: presenting another transaction's code
         // here leaves it untouched, so its own return leg still works.
         fun redeemable(transaction: Transaction) =
-            !transaction.isExpired(now) &&
+            isOurs(transaction) &&
+                !transaction.isExpired(now) &&
                 transaction.responseCodeHash?.let { secretsEqual(it, secretHashOf(code)) } == true
         // Decided from the value the store replaced, not from a variable the update function
         // set: a store may run that function and then not commit its result — an optimistic
@@ -200,12 +220,24 @@ internal class TransactionLifecycle(
                             pollTokenHash = secretHashOf(reader.value),
                         )
                     // Every call that finds the transaction expired redacts it: see Transaction.
-                    current.isExpired(now) -> current.redactedForExpiry()
+                    isOurs(current) && current.isExpired(now) -> current.redactedForExpiry()
                     else -> current
                 }
             }
         return reader.takeIf { previous != null && redeemable(previous) }
     }
+
+    /**
+     * Whether [transaction] is of this flow's [kind]. Every path asks, and one that is not is
+     * left exactly as it is and answered as unknown: two flows may share a store, and neither
+     * may spend the nonce of the other's transactions, end them or read them.
+     */
+    private fun isOurs(transaction: Transaction): Boolean = kind.serves(transaction.request)
+
+    private fun isOver(
+        transaction: Transaction,
+        now: Instant,
+    ): Boolean = transaction.isExpiredOrRedacted(now, keyed = kind.newResponseKey != null)
 
     /** What [verify] came to: its result, or the rejection its failure stands for. */
     private fun outcomeOf(verify: () -> VerificationResult): FlowOutcome =
@@ -249,7 +281,12 @@ internal class TransactionLifecycle(
      * a slow trust evaluator — is not recorded: its redaction is stored instead, and the
      * answer is Expired (an error is still acknowledged). The fourth internal review's
      * follow-up found the outcome, claims and all, written into the expired entry, to stay
-     * there until something next read it.
+     * there until something next read it. The same answer is owed when the store has removed
+     * the expired entry in the meantime: there is nothing to record into, and no claim leaves.
+     *
+     * The clock is read again once the update has returned. The transaction may expire, and
+     * the store redact it, between the first reading and the update, which then writes the
+     * outcome into an entry the store will not redact again: this call does it.
      */
     private fun record(
         txId: TransactionId,
@@ -259,8 +296,7 @@ internal class TransactionLifecycle(
         // A replayed response must not clobber the first, recorded outcome.
         if (before.state != TransactionState.CREATED) return HandledResponse(outcome)
         val now = clock.instant()
-        val callbackBase = sameDeviceCallbackBase?.takeIf { before.mode == FlowMode.SAME_DEVICE }
-        val code = callbackBase?.takeIf { earnsReturnTicket(outcome) }?.let { randomToken(RESPONSE_CODE_BYTES) }
+        val code = responseCodeFor(before.mode, outcome)
         val state = if (outcome is FlowOutcome.Verified) TransactionState.VERIFIED else TransactionState.REJECTED
 
         fun recordable(transaction: Transaction) =
@@ -273,13 +309,28 @@ internal class TransactionLifecycle(
                     else -> current.copy(state = state, outcome = outcome, responseCodeHash = code?.let(::secretHashOf))
                 }
             }
+        // Never before the first reading: if the clock was set back in between, what the update
+        // took for expired is expired here too.
+        val afterwards = maxOf(now, clock.instant())
         return when {
+            (previous ?: before).isExpired(afterwards) -> {
+                store.redactIfExpired(txId, afterwards)
+                HandledResponse(answerAfterExpiry(outcome))
+            }
             previous == null || !recordable(previous) -> HandledResponse(outcome)
-            previous.isExpired(now) -> HandledResponse(answerAfterExpiry(outcome))
             // The session id travels as the last path segment, the code as the query: the
             // callback can then reject an unknown session apart from an invalid code.
-            else -> HandledResponse(outcome, code?.let { "$callbackBase/${txId.value}?response_code=$it" })
+            else -> HandledResponse(outcome, code?.let { "$sameDeviceCallbackBase/${txId.value}?response_code=$it" })
         }
+    }
+
+    /** A fresh response code when [outcome] sends the user back to the callback, or null. */
+    private fun responseCodeFor(
+        mode: FlowMode,
+        outcome: FlowOutcome,
+    ): String? {
+        val sentBack = sameDeviceCallbackBase != null && mode == FlowMode.SAME_DEVICE && earnsReturnTicket(outcome)
+        return if (sentBack) randomToken(RESPONSE_CODE_BYTES) else null
     }
 
     private companion object {
