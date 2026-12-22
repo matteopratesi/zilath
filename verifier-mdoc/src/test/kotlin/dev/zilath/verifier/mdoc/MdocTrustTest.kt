@@ -24,6 +24,7 @@ import com.nimbusds.jose.jwk.KeyUse
 import com.nimbusds.jose.jwk.OctetKeyPair
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator
 import com.nimbusds.jose.util.Base64URL
+import dev.zilath.verifier.core.IssuerTrustInput
 import dev.zilath.verifier.core.MdocRequestBinding
 import dev.zilath.verifier.core.RejectionReason
 import dev.zilath.verifier.core.TrustDecision
@@ -88,9 +89,12 @@ class MdocTrustTest {
     }
 
     /** A certificate for the wallet's issuer key, signed by [ca]. */
-    private fun certifiedBy(ca: TestCertificate): TestCertificate {
+    private fun certifiedBy(
+        ca: TestCertificate,
+        subject: String = "CN=Document signer",
+    ): TestCertificate {
         val key = MdocFixtures.javaCertificate(wallet.issuerCertificate).publicKey
-        return TestPki.certificate("Document signer", issuer = ca, ca = false, keys = KeyPair(key, null))
+        return TestPki.certificate("Document signer", ca, ca = false, keys = KeyPair(key, null), subject = subject)
     }
 
     private fun presentedWith(vararg chain: TestCertificate): CborMap {
@@ -107,6 +111,26 @@ class MdocTrustTest {
                 for (anchor in listOf(ca, signer)) {
                     val anchors = listOf(X509TrustAnchor(anchor.certificate))
                     assertVerified(verify(presented, context(X509TrustEvaluator(anchors, MdocFixtures.CLOCK))))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a CA with critical name constraints in the chain is refused, even by an evaluator that trusts it`() {
+        val root = TestPki.certificate("Root")
+        for (constraint in listOf(null, "O=Issuer")) {
+            val ca = TestPki.certificate("CA", root, subject = "O=Issuer,CN=CA", permittedSubtree = constraint)
+            val signer = certifiedBy(ca, "O=Issuer,CN=Document signer")
+            for (anchor in listOf(root, signer)) {
+                val trust = X509TrustEvaluator(listOf(X509TrustAnchor(anchor.certificate)), MdocFixtures.CLOCK)
+                val input = IssuerTrustInput(null, null, listOf(signer.encoded, ca.encoded))
+                assertThat(trust.evaluate(input)).isInstanceOf(TrustDecision.Trusted::class.java)
+                val result = verify(presentedWith(signer, ca), context(trust))
+                if (constraint == null) {
+                    assertVerified(result)
+                } else {
+                    assertRejected(result, RejectionReason.INVALID_ISSUER_SIGNATURE, MdocPhrases.ISSUER_CERTIFICATE)
                 }
             }
         }
