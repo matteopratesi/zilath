@@ -196,6 +196,18 @@ class MdocElementsTest {
         )
     }
 
+    @Test
+    fun `an element the device may not sign, or the issuer signed too, is refused with the whole document`() {
+        val byDevice = mapOf("device.namespace" to mapOf("said_by_the_device" to Simple.TRUE))
+        assertVerified(result(wallet.deviceResponse(BINDING, NONCE, deviceElements = byDevice)))
+        val unauthorized =
+            wallet.deviceResponse(BINDING, NONCE, deviceElements = byDevice, deviceNamespacesAuthorized = emptyList())
+        assertRefused(RejectionReason.MALFORMED, MdocPhrases.DOES_NOT_VERIFY, unauthorized)
+        val signedTwice =
+            wallet.deviceResponse(BINDING, NONCE, deviceElements = mapOf(DOC_TYPE to mapOf(AGE to Simple.FALSE)))
+        assertRefused(RejectionReason.MALFORMED, MdocPhrases.DOES_NOT_VERIFY, signedTwice)
+    }
+
     private fun assertHandedOver(
         value: DataItem,
         json: String,
