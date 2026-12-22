@@ -18,11 +18,9 @@ package dev.zilath.verifier.openid4vp
 
 import com.nimbusds.jose.jwk.ECKey
 import dev.zilath.verifier.core.RejectionReason
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
 
 /**
  * The profile seam: everything that a national or European wallet profile is allowed
@@ -131,22 +129,7 @@ object ArfBaselineProfile : WalletProfile {
         body: DirectPostBody,
         config: RelyingPartyConfiguration,
         transactionKey: ECKey?,
-    ): JsonObject {
-        val vpToken = body.parameters["vp_token"] ?: flowReject(RejectionReason.MALFORMED, "missing vp_token parameter")
-        // The form parameter is either the JSON object of OpenID4VP 1.0 or, in the legacy
-        // shape, the presentation itself. Anything that does not parse as a JSON structure
-        // is the latter: kotlinx reads an unquoted token as a NON-string primitive, which
-        // must not stand in for the presentation string.
-        val parsedVpToken =
-            runCatching { Json.parseToJsonElement(vpToken) }
-                .getOrNull()
-                ?.takeIf { it is JsonObject || it is JsonArray }
-                ?: JsonPrimitive(vpToken)
-        return buildJsonObject {
-            put("vp_token", parsedVpToken)
-            body.parameters["state"]?.let { put("state", JsonPrimitive(it)) }
-        }
-    }
+    ): JsonObject = plainResponseOf(body)
 }
 
 /**

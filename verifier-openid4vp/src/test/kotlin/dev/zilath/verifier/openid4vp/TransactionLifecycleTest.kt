@@ -16,9 +16,12 @@
  */
 package dev.zilath.verifier.openid4vp
 
+import dev.zilath.verifier.core.CredentialVerifier
 import dev.zilath.verifier.core.DisclosedClaims
+import dev.zilath.verifier.core.RawPresentation
 import dev.zilath.verifier.core.RejectionReason
 import dev.zilath.verifier.core.SdJwtVcCredentialVerifier
+import dev.zilath.verifier.core.VerificationContext
 import dev.zilath.verifier.core.VerificationResult
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -104,6 +107,30 @@ class TransactionLifecycleTest : FlowTestSupport() {
                 assertThat(age.handleWalletResponse(theirs.id, declined) { error("not verified") }).isEqualTo(unknown)
             }
         }
+    }
+
+    @Test
+    fun `the two public flows on one store each answer for their own`() {
+        val ofAgeAlways =
+            object : CredentialVerifier {
+                override fun verify(
+                    presentation: RawPresentation,
+                    ctx: VerificationContext,
+                ) = VerificationResult.Verified(ofAge)
+            }
+        val ageConfig = AgeVerificationConfiguration("https://rp.example/age", config.trustEvaluator)
+        val ageFlow = AgeVerificationFlow(ageConfig, ofAgeAlways, store, clock)
+        val byAge = ageFlow.start(proofOfAge)
+        val byPid = pidFlow.start(pid)
+        val ageBody = DirectPostBody(mapOf("vp_token" to """{"proof_of_age": ["x"]}""", "state" to byAge.id.value))
+        val pidBody = walletBody(byPid, source = pidFlow)
+
+        assertThat(pidFlow.handleWalletResponse(byAge.id, ageBody)).isEqualTo(unknown)
+        assertThat(ageFlow.handleWalletResponse(byPid.id, pidBody)).isEqualTo(unknown)
+
+        assertThat(ageFlow.handleWalletResponse(byAge.id, ageBody).outcome).isEqualTo(FlowOutcome.Verified(ofAge))
+        assertThat(pidFlow.handleWalletResponse(byPid.id, pidBody).outcome)
+            .isInstanceOf(FlowOutcome.Verified::class.java)
     }
 
     @Test

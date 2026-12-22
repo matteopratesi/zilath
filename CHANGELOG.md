@@ -66,16 +66,24 @@ that can silently let something through.
   nothing else. `X509TrustAnchor` and `X509TrustEvaluator` are issuer trust by path validation to
   a configured list of certificates, which holds a path to the path length and the name
   constraints of the certificate it ends at. A document with a `status` is rejected, since no
-  status is checked for an mdoc yet. **Not released**: no flow asks for an mdoc yet, and the
-  module is not part of any published version.
+  status is checked for an mdoc yet. **Not released**: the module is not part of any published
+  version.
 - `PresentationRequest` accepts a DCQL query for an mdoc (`mso_mdoc`), which it used to refuse.
   Such a query must have a `meta.doctype_value` and `claims`, each path a namespace and an
   element; `intent_to_retain: true` is refused. New: `credentialFormat()`, `expectedDocType()`,
   `forDocType(...)` and `forAgeOver(...)`, the query for a Proof of Age of the EU Age
   Verification Profile. For an mdoc `expectedVcts()` is empty, where it never was before: code
   that builds its own `VerificationContext` from a request must look at `credentialFormat()`.
-  **No flow serves these requests yet**: `OpenId4VpVerificationFlow.start` refuses them with
-  `IllegalArgumentException`.
+  `OpenId4VpVerificationFlow.start` refuses these requests with `IllegalArgumentException`.
+- `AgeVerificationFlow`, a second `VerificationFlow`, asks a wallet for a Proof of Age under the
+  EU Age Verification Profile: the request travels whole in an `av://` link, unsigned, and the
+  response comes back by an unencrypted `direct_post`. It serves the doctype `eu.europa.ec.av.1`
+  and no other, and has no same-device return. `AgeVerificationConfiguration` sets it up.
+  **`Verified` says that the document is genuine, not that the person is old enough**: the
+  application reads `age_over_18`, which may be `false`. The two flows may share a
+  `TransactionStore`, and each answers for its own transactions only. An application of the Spring
+  starter declares it with `@Bean(defaultCandidate = false)`: as a plain bean it would take the
+  place of the starter's own flow.
 
 ## [0.5.0] — 2026-10-16
 

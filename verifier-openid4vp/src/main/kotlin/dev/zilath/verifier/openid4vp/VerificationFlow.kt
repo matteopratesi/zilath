@@ -28,11 +28,12 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
 /**
- * The OpenID4VP relying-party flow (cross-device, IT-Wallet profile v1.4.x):
- * [start] creates a transaction and yields the QR payload; the wallet fetches the
- * signed request JWT via [requestJwtFor] and posts its encrypted response, handled
- * by [handleWalletResponse]; the checkout page polls [awaitOutcome] with the [PollToken]
- * that [start] returned to it and to nobody else.
+ * An OpenID4VP relying-party flow: [start] creates a transaction and yields the QR payload; the
+ * wallet posts its response, handled by [handleWalletResponse]; the checkout page polls
+ * [awaitOutcome] with the [PollToken] that [start] returned to it and to nobody else.
+ *
+ * [OpenId4VpVerificationFlow] is the one for SD-JWT VC credentials, whose wallet first fetches a
+ * signed request JWT ([requestJwtFor]); [AgeVerificationFlow] is the one for a Proof of Age.
  *
  * Nothing about a presentation survives the transaction: outcomes carry only the
  * disclosed claims, and transactions expire from the [TransactionStore].
@@ -60,7 +61,8 @@ interface VerificationFlow {
 
     /**
      * The signed request object (JAR) the wallet retrieves from `request_uri`,
-     * or null if the transaction is unknown, already consumed, or expired.
+     * or null if the transaction is unknown, already consumed, or expired — and always null from
+     * a flow whose link carries the request itself, as [AgeVerificationFlow]'s does.
      */
     fun requestJwtFor(txId: TransactionId): String?
 
@@ -388,7 +390,10 @@ data class PresentationRequest(
 /** Everything the checkout needs to render the QR and start polling. */
 data class StartedTransaction(
     val id: TransactionId,
-    /** Where the wallet fetches the request JWT (JAR by reference). */
+    /**
+     * Where the wallet fetches the request JWT (JAR by reference). From an [AgeVerificationFlow],
+     * whose request is not fetched, the same link as [qrPayload].
+     */
     val requestUri: String,
     /** The full URI to encode in the QR code. */
     val qrPayload: String,
@@ -448,9 +453,10 @@ sealed interface FlowOutcome {
 
     /**
      * The presentation was verified. [claims] holds the requested claims that are present
-     * (for a query without `claims`, what the holder disclosed), plus `iss` and `vct`, and
-     * nothing else of the issuer envelope — the credential itself is already gone by the
-     * time this is returned.
+     * (for a query without `claims`, what the holder disclosed), plus `iss` and `vct` for an
+     * SD-JWT VC, and nothing else of the issuer envelope — the credential itself is already
+     * gone by the time this is returned. It says that the presentation is genuine, never that
+     * a value is the one the application needs.
      */
     data class Verified(
         val claims: DisclosedClaims,

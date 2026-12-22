@@ -166,18 +166,7 @@ data class RelyingPartyConfiguration(
 ) {
     init {
         require(maxWalletResponseLength > 0) { "maxWalletResponseLength must be positive" }
-        require(transactionTimeToLive > Duration.ZERO) {
-            "transactionTimeToLive must be positive: zero or less expires every transaction as it is created"
-        }
-        // The fourth internal review found no upper bound: Duration.ofSeconds(Long.MAX_VALUE)
-        // passed here and overflowed in createdAt + ttl at the first request object, as a
-        // runtime failure instead of a startup one. A merely large value is no better: the
-        // request object's exp, the window in which a leaked QR or transaction id stays
-        // usable and the time the disclosed claims are kept all follow this one number.
-        require(transactionTimeToLive <= MAX_TIME_TO_LIVE) {
-            "transactionTimeToLive must not exceed $MAX_TIME_TO_LIVE: the request object expiry, the " +
-                "window in which a transaction id is usable and the retention of the disclosed claims all follow it"
-        }
+        requireValidTimeToLive(transactionTimeToLive)
         // The federation key signs entity statements and nothing else: sharing it with the
         // request signer would leave only `typ` telling a request object from a statement.
         federation?.let {
@@ -232,6 +221,23 @@ data class RelyingPartyConfiguration(
          * and refusing a genuine holder's response for its size would be the worse failure.
          */
         const val DEFAULT_MAX_WALLET_RESPONSE_LENGTH: Int = 1024 * 1024
+    }
+}
+
+/** Holds a transaction time to live between zero and [RelyingPartyConfiguration.MAX_TIME_TO_LIVE]. */
+internal fun requireValidTimeToLive(transactionTimeToLive: Duration) {
+    require(transactionTimeToLive > Duration.ZERO) {
+        "transactionTimeToLive must be positive: zero or less expires every transaction as it is created"
+    }
+    // The fourth internal review found no upper bound: Duration.ofSeconds(Long.MAX_VALUE)
+    // passed here and overflowed in createdAt + ttl at the first request object, as a
+    // runtime failure instead of a startup one. A merely large value is no better: the
+    // request object's exp, the window in which a leaked QR or transaction id stays
+    // usable and the time the disclosed claims are kept all follow this one number.
+    val longest = RelyingPartyConfiguration.MAX_TIME_TO_LIVE
+    require(transactionTimeToLive <= longest) {
+        "transactionTimeToLive must not exceed $longest: the request object expiry, the " +
+            "window in which a transaction id is usable and the retention of the disclosed claims all follow it"
     }
 }
 
