@@ -100,7 +100,7 @@ class SdJwtVcCredentialVerifier : CredentialVerifier {
             when (presentation) {
                 is RawPresentation.SdJwtVcPresentation -> doVerify(presentation.compactSerialization, ctx)
                 is RawPresentation.MdocPresentation ->
-                    reject(RejectionReason.UNSUPPORTED_FORMAT, "mdoc-CBOR is a v1 target")
+                    reject(RejectionReason.UNSUPPORTED_FORMAT, "presentation is an mdoc, not an SD-JWT VC")
             }
         } catch (rejection: SdJwtRejection) {
             VerificationResult.Rejected(rejection.reason, rejection.detail)

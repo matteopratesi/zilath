@@ -17,13 +17,21 @@
 package dev.zilath.verifier.mdoc
 
 import com.nimbusds.jose.jwk.Curve
+import com.nimbusds.jose.util.Base64URL
+import dev.zilath.verifier.core.MdocRequestBinding
 import dev.zilath.verifier.core.RejectionReason
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import org.multipaz.cbor.Bstr
 import org.multipaz.cbor.Cbor
 import org.multipaz.cbor.CborArray
 import org.multipaz.cbor.CborMap
 import org.multipaz.cbor.DataItem
 import org.multipaz.cbor.Nint
+import org.multipaz.cbor.Simple
+import org.multipaz.cbor.Tagged
 import org.multipaz.cbor.Tstr
 import org.multipaz.cbor.Uint
 import org.multipaz.cose.Cose
@@ -31,9 +39,15 @@ import org.multipaz.cose.CoseSign1
 import org.multipaz.cose.toCoseLabel
 import org.multipaz.crypto.EcCurve
 import org.multipaz.crypto.EcPublicKey
+import org.multipaz.crypto.EcPublicKeyDoubleCoordinate
 import org.multipaz.crypto.X509Cert
 import org.multipaz.mdoc.devicesigned.DeviceAuth
+import org.multipaz.mdoc.issuersigned.IssuerSignedItem
+import org.multipaz.mdoc.response.DeviceResponse
 import org.multipaz.mdoc.response.MdocDocument
+import java.math.BigInteger
+import java.time.Instant
+import kotlin.time.toKotlinInstant
 
 /**
  * The [MdocEngine] of Multipaz 0.103.0, the one file of the module's main code that works with
@@ -49,6 +63,21 @@ import org.multipaz.mdoc.response.MdocDocument
  * §4.1 does not forbid a wallet to send. The structure of the DeviceResponse is checked here,
  * on the decoded item, before Multipaz parses the document: Multipaz would parse every
  * kind of document the response carries, and accept a version other than "1.0".
+ *
+ * That says nothing of the inside of the byte strings, where there are two rules more. Multipaz
+ * checks a signature over the protected header, and the device signature over the device signed
+ * elements, as it would write them: they must be, byte for byte, what it writes. The Mobile Security
+ * Object and every element handed over must encode again to the bytes they were read from. An element
+ * that was not requested is held to neither, and is never handed over.
+ *
+ * A member of the document that is not looked at here is ignored, the `errors` a wallet may report
+ * there included: no signature covers it, and nothing of it is handed over.
+ *
+ * Multipaz validates the issuer's whole certificate chain before the signature, without a trust
+ * anchor. It is stricter there than [X509TrustEvaluator]: it refuses a certificate with a critical
+ * extension other than key usage, basic constraints, extended key usage and subject alternative
+ * name, so a CA with name constraints marked critical, as RFC 5280 has them, can be an anchor but
+ * cannot be sent in the chain; and it validates the certificates above the anchor too.
  *
  * Multipaz logs through its own `Logger`, which on the JVM prints to standard output unless
  * the application sets `Logger.logPrinter`. Parsing a document whose MSO has a malformed
@@ -68,9 +97,13 @@ internal class MultipazMdocEngine : MdocEngine {
         }
         val documentItem = singleDocumentOf(root)
         val document = runBlocking { MdocDocument.fromDataItem(documentItem) }
-        val chain = certificateChainOf(document.issuerAuth)
+        checkSignatureEncoding(documentItem["issuerSigned"]["issuerAuth"])
+        documentItem.getOrNull("deviceSigned")?.let { checkDeviceSignedEncoding(it, document) }
+        val mso = mobileSecurityObjectOf(document.issuerAuth)
+        val chain = certificateChainOf(document)
         return MultipazDocument(
-            docType = document.docType,
+            document = document,
+            hasStatus = mso.hasKey("status"),
             issuerCertificateChain = chain.map { it.encoded.toByteArray() },
             issuerKeyCurve = chain.firstOrNull()?.let(::curveOf),
             issuerAlgorithm = algorithmOf(document.issuerAuth),
@@ -107,17 +140,66 @@ internal class MultipazMdocEngine : MdocEngine {
     }
 
     /**
-     * `x5chain` of [issuerAuth], read where Multipaz reads it when it verifies the signature: the
-     * protected header first, then the unprotected one. In both at once it is refused, since the
-     * two could differ: RFC 9052 §3 has applications verify that a label does not occur in both.
+     * Refuses a COSE_Sign1 that Multipaz reads more loosely than RFC 9052 §4.2 defines it. It takes
+     * any payload that is not a byte string for an absent one, where only nil says so. And it checks
+     * the signature over the protected header as it would write it, not as it was sent, so a header
+     * nobody signed could stand in the place of the one signed: with a label twice, with one that
+     * overflows to another, or in a map of indefinite length.
      */
-    private fun certificateChainOf(issuerAuth: CoseSign1): List<X509Cert> {
+    private fun checkSignatureEncoding(coseSign1: DataItem) {
+        val payload = coseSign1[2]
+        val headerSigned = CoseSign1.fromDataItem(coseSign1).toDataItem()[0].asBstr
+        val asSigned = (payload is Bstr || payload == Simple.NULL) && coseSign1[0].asBstr.contentEquals(headerSigned)
+        if (!asSigned) reject(RejectionReason.MALFORMED, MdocPhrases.SIGNATURE_NOT_AS_ENCODED)
+    }
+
+    /** The same for [deviceSigned]: its signature, if it has one, and the elements that signature is checked over. */
+    private fun checkDeviceSignedEncoding(
+        deviceSigned: DataItem,
+        document: MdocDocument,
+    ) {
+        deviceSigned["deviceAuth"].getOrNull("deviceSignature")?.let(::checkSignatureEncoding)
+        val elementsSigned = Cbor.encode(document.deviceNamespaces.toDataItem())
+        if (!deviceSigned["nameSpaces"].asTagged.asBstr.contentEquals(elementsSigned)) {
+            reject(RejectionReason.MALFORMED, MdocPhrases.DEVICE_ELEMENTS_NOT_AS_ENCODED)
+        }
+    }
+
+    /**
+     * The Mobile Security Object [issuerAuth] signs, as the map it is in CBOR, once it encodes again
+     * to the bytes signed, which a key present twice does not, and the names of its members are plain
+     * text strings, since a `status` whose name is a text string of indefinite length would be there
+     * and not be found. It is embedded CBOR by its tag, which Multipaz does not look at, and its
+     * version is "1.0": Multipaz only warns about one it does not know.
+     */
+    private fun mobileSecurityObjectOf(issuerAuth: CoseSign1): CborMap {
+        val payload = issuerAuth.payload ?: reject(RejectionReason.MALFORMED, MdocPhrases.DOES_NOT_DECODE)
+        val embedded = Cbor.decode(payload)
+        val mso = embedded.asTaggedEncodedCbor
+        val signed = embedded.asTagged.asBstr
+        val oneReading =
+            Cbor.encode(embedded).contentEquals(payload) &&
+                Cbor.encode(mso).contentEquals(signed) &&
+                mso is CborMap &&
+                mso.items.keys.all { it is Tstr }
+        if (!oneReading) reject(RejectionReason.MALFORMED, MdocPhrases.MSO_NOT_AS_ENCODED)
+        if ((mso.getOrNull("version") as? Tstr)?.value != SUPPORTED_VERSION) {
+            reject(RejectionReason.UNSUPPORTED_FORMAT, MdocPhrases.UNSUPPORTED_MSO_VERSION)
+        }
+        return mso as CborMap
+    }
+
+    /**
+     * The certificates of `x5chain`, the very ones Multipaz verifies the signature with. In the
+     * protected and the unprotected header at once it is refused, since the two could differ: RFC
+     * 9052 §3 has applications verify that a label does not occur in both.
+     */
+    private fun certificateChainOf(document: MdocDocument): List<X509Cert> {
         val label = Cose.COSE_LABEL_X5CHAIN.toCoseLabel
-        val protected = issuerAuth.protectedHeaders[label]
-        val unprotected = issuerAuth.unprotectedHeaders[label]
-        if (protected != null && unprotected != null) reject(RejectionReason.MALFORMED, MdocPhrases.CHAIN_TWICE)
-        val chain = protected ?: unprotected ?: return emptyList()
-        return chain.asX509CertChain.certificates
+        val inProtected = label in document.issuerAuth.protectedHeaders
+        val inUnprotected = label in document.issuerAuth.unprotectedHeaders
+        if (inProtected && inUnprotected) reject(RejectionReason.MALFORMED, MdocPhrases.CHAIN_TWICE)
+        return if (inProtected || inUnprotected) document.issuerCertChain.certificates else emptyList()
     }
 
     /**
@@ -168,18 +250,190 @@ internal class MultipazMdocEngine : MdocEngine {
         }
     }
 
-    private class MultipazDocument(
-        override val docType: String,
-        override val issuerCertificateChain: List<ByteArray>,
-        override val issuerKeyCurve: Curve?,
-        override val issuerAlgorithm: Int?,
-        override val deviceAuthentication: DeviceAuthentication,
-    ) : UnverifiedDocument
-
     private companion object {
         const val SUPPORTED_VERSION = "1.0"
         val KNOWN_MEMBERS = setOf("version", "documents", "status")
         val UNSUPPORTED_MEMBERS = setOf("documentErrors", "zkDocuments", "encryptedDocuments", "otherDocuments")
-        val CURVES = mapOf(EcCurve.P256 to Curve.P_256, EcCurve.P384 to Curve.P_384, EcCurve.P521 to Curve.P_521)
+    }
+}
+
+private val CURVES = mapOf(EcCurve.P256 to Curve.P_256, EcCurve.P384 to Curve.P_384, EcCurve.P521 to Curve.P_521)
+
+private class MultipazDocument(
+    private val document: MdocDocument,
+    private val hasStatus: Boolean,
+    override val issuerCertificateChain: List<ByteArray>,
+    override val issuerKeyCurve: Curve?,
+    override val issuerAlgorithm: Int?,
+    override val deviceAuthentication: DeviceAuthentication,
+) : UnverifiedDocument {
+    override val docType: String get() = document.docType
+
+    /**
+     * Multipaz verifies documents through a response, so [document] goes into one of its own, as
+     * the object it is: what was read is what is verified. The transcript that counts is the one
+     * given to the verification; the builder keeps its own for signing. It is built out here, where
+     * an exception is not taken for a defect of the response.
+     */
+    override fun verify(
+        binding: MdocRequestBinding,
+        nonce: String,
+        at: Instant,
+    ): VerifiedDocument {
+        val thumbprint = binding.responseEncryptionKeyThumbprint?.let { Base64URL(it).decode() }
+        val transcript = sessionTranscript(binding.clientId, nonce, thumbprint, binding.responseUri)
+        val response = DeviceResponse.Builder(transcript, DeviceResponse.STATUS_OK).addDocument(document).build()
+        rejectingDefects(MdocPhrases.DOES_NOT_VERIFY) {
+            try {
+                runBlocking {
+                    response.verifySingleDoc(
+                        sessionTranscript = transcript,
+                        transactionData = emptyList(),
+                        atTime = at.toKotlinInstant(),
+                        keyBindingRequired = true,
+                    )
+                }
+            } catch (failure: IllegalStateException) {
+                throw rejectionOf(failure) ?: failure
+            }
+        }
+        return MultipazVerifiedDocument(document, hasStatus)
+    }
+
+    /**
+     * The rejection for a [failure] of Multipaz' verification, which has no typed errors: it is told
+     * by how its message begins. Whatever the sender chose, a namespace or the name of an element,
+     * comes after the words looked for here. Null for any other message.
+     */
+    private fun rejectionOf(failure: IllegalStateException): MdocRejection? {
+        val message = failure.message.orEmpty()
+        val known = FAILURES.firstOrNull { message.startsWith(it.beginning) } ?: return null
+        return MdocRejection(known.reason, known.detail)
+    }
+
+    private class Failure(
+        val beginning: String,
+        val reason: RejectionReason,
+        val detail: String,
+    )
+
+    private companion object {
+        fun failures(
+            reason: RejectionReason,
+            detail: String,
+            vararg beginnings: String,
+        ): List<Failure> = beginnings.map { Failure(it, reason, detail) }
+
+        val FAILURES: List<Failure> =
+            failures(
+                RejectionReason.INVALID_ISSUER_SIGNATURE,
+                MdocPhrases.ISSUER_SIGNATURE,
+                "Signature on MSO failed to verify",
+                "IssuerAuth signature structure or headers are invalid",
+            ) +
+                failures(
+                    RejectionReason.INVALID_ISSUER_SIGNATURE,
+                    MdocPhrases.ISSUER_CERTIFICATE,
+                    "Issuer certificate chain validation failed",
+                    "DS certificate does not have digitalSignature key usage",
+                    "MSO signed date is outside DS certificate validity period",
+                    "COSE x5t cannot appear",
+                    "Invalid x5t header",
+                ) +
+                failures(RejectionReason.NOT_YET_VALID, MdocPhrases.NOT_YET_VALID, "MSO is not yet valid") +
+                failures(RejectionReason.EXPIRED, MdocPhrases.EXPIRED, "MSO is not valid anymore") +
+                failures(
+                    RejectionReason.INVALID_KEY_BINDING,
+                    MdocPhrases.DEVICE_SIGNATURE,
+                    "Device authentication signature",
+                    "Keyless mdoc",
+                    "Key-bound mdoc",
+                ) +
+                failures(
+                    RejectionReason.DISCLOSURE_TAMPERED,
+                    MdocPhrases.TAMPERED,
+                    "Digest mismatch",
+                    "No digests ID",
+                    "IssuerSignedItem random",
+                    "IssuerSignedItem digestID",
+                ) +
+                failures(RejectionReason.MALFORMED, MdocPhrases.INVALID_MSO, "Invalid MSO")
+    }
+}
+
+private class MultipazVerifiedDocument(
+    private val document: MdocDocument,
+    override val hasStatus: Boolean,
+) : VerifiedDocument {
+    private val signer = document.issuerCertChain.certificates.first()
+
+    override val docType: String get() = document.docType
+
+    override val signerCertificate: ByteArray get() = signer.encoded.toByteArray()
+
+    override val signerKey: SignerKey
+        get() {
+            val key = signer.publicKey as EcPublicKeyDoubleCoordinate
+            return SignerKey(CURVES.getValue(key.curve), BigInteger(1, key.x), BigInteger(1, key.y))
+        }
+
+    override fun issuerSignedElements(wanted: Set<ElementName>): JsonObject =
+        rejectingDefects(MdocPhrases.DOES_NOT_VERIFY) {
+            val namespaces = mutableMapOf<String, MutableMap<String, JsonElement>>()
+            for ((namespace, element) in wanted) {
+                val item = document.issuerNamespaces.data[namespace]?.get(element) ?: continue
+                namespaces.getOrPut(namespace) { mutableMapOf() }[element] = signedValueOf(namespace, item)
+            }
+            JsonObject(namespaces.mapValues { (_, elements) -> JsonObject(elements) })
+        }
+
+    /**
+     * The value of [item], once the item it is read from encodes again to what the issuer signed.
+     * Multipaz compared the digest of the bytes received, which a member present twice, or text
+     * that is not UTF-8, leaves right while the value read is only one of the readings.
+     */
+    private fun signedValueOf(
+        namespace: String,
+        item: IssuerSignedItem,
+    ): JsonElement {
+        val digest = runBlocking { item.calculateDigest(document.mso.digestAlgorithm) }
+        if (document.mso.valueDigests[namespace]?.get(item.digestId) != digest) {
+            reject(RejectionReason.MALFORMED, MdocPhrases.ELEMENT_NOT_AS_SIGNED)
+        }
+        return jsonOf(item.dataElementValue)
+            ?: reject(RejectionReason.UNSUPPORTED_FORMAT, MdocPhrases.ELEMENT_NOT_SUPPORTED)
+    }
+
+    /**
+     * [value] in JSON: a boolean, an integer that fits a `Long`, a text string, or a `tdate` or
+     * `full-date` as the text it is. Null for anything else. The integers are read from the
+     * unsigned value CBOR carries: [Nint.value] is the absolute value, and 0 stands for -2^64, which
+     * does not fit it.
+     */
+    private fun jsonOf(value: DataItem): JsonPrimitive? =
+        when (value) {
+            Simple.TRUE -> JsonPrimitive(true)
+            Simple.FALSE -> JsonPrimitive(false)
+            is Uint -> if (value.value < TWO_TO_THE_63) JsonPrimitive(value.value.toLong()) else null
+            is Nint -> if (value.value in 1UL..TWO_TO_THE_63) JsonPrimitive(-value.value.toLong()) else null
+            is Tstr -> JsonPrimitive(value.value)
+            is Tagged -> dateOf(value)
+            else -> null
+        }
+
+    /** The text of a `full-date` or a `tdate`, once it reads as one; null for any other tag. */
+    private fun dateOf(value: Tagged): JsonPrimitive? =
+        try {
+            when (value.tagNumber) {
+                Tagged.FULL_DATE_STRING -> value.asDateString
+                Tagged.DATE_TIME_STRING -> value.asDateTimeString
+                else -> null
+            }?.let { JsonPrimitive(value.taggedItem.asTstr) }
+        } catch (ignored: IllegalArgumentException) {
+            null
+        }
+
+    private companion object {
+        const val TWO_TO_THE_63 = 0x8000_0000_0000_0000UL
     }
 }

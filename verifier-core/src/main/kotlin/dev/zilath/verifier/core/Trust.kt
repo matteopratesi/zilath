@@ -44,7 +44,8 @@ data class IssuerTrustInput(
     val keyId: String?,
     /**
      * The `x5c` JWS header chain, or the `x5chain` COSE header of an mdoc: base64-encoded DER
-     * certificates, outermost first.
+     * certificates, the signer's first and each followed by the one that certifies it, as the
+     * credential carries them: nothing here has checked them, their order included.
      */
     val certificateChain: List<String>,
     /**
@@ -67,14 +68,15 @@ sealed interface TrustDecision {
     data class Trusted(
         val issuerKeys: List<JWK>,
         /**
-         * The credential types (`vct` values) this issuer is authorised to issue, as the
-         * trust framework states them — for the IT-Wallet profile, the `vct` of every
-         * SD-JWT entry in the issuer's resolved `credential_configurations_supported`.
+         * The credential types (`vct` values, or document types for an mdoc) this issuer is
+         * authorised to issue, as the trust framework states them — for the IT-Wallet profile,
+         * the `vct` of every SD-JWT entry in the issuer's resolved
+         * `credential_configurations_supported`.
          *
          * Null means the evaluator does not restrict types: the right answer for a static
          * evaluator pinning the keys of one known issuer, the wrong one for a federation,
          * where any member can publish signing keys. The verifier rejects a credential
-         * whose `vct` is not in a non-null set as [RejectionReason.UNTRUSTED_ISSUER]; an
+         * whose type is not in a non-null set as [RejectionReason.UNTRUSTED_ISSUER]; an
          * empty set therefore authorises nothing.
          */
         val credentialTypes: Set<String>? = null,
@@ -83,8 +85,8 @@ sealed interface TrustDecision {
     /**
      * The issuer is not trusted, or trust could not be established.
      *
-     * [reason] is diagnostic detail, not a log-only string: `SdJwtVcCredentialVerifier`
-     * passes it on as the `detail` of [VerificationResult.Rejected], so it travels with the
+     * [reason] is diagnostic detail, not a log-only string: the library's verifiers
+     * pass it on as the `detail` of [VerificationResult.Rejected], so it travels with the
      * result and is logged. On the way it is cut to 200 characters and its control
      * characters and line separators are replaced — no evaluator can forge log lines or
      * flood a log through it — but nothing else is changed. The Spring endpoint keeps it

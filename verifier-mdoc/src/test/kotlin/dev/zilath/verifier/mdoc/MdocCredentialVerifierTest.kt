@@ -21,6 +21,7 @@ import dev.zilath.verifier.core.MdocRequestBinding
 import dev.zilath.verifier.core.PresentationLimits
 import dev.zilath.verifier.core.RawPresentation
 import dev.zilath.verifier.core.RejectionReason
+import dev.zilath.verifier.core.RequestedClaims
 import dev.zilath.verifier.core.TrustDecision
 import dev.zilath.verifier.core.TrustEvaluator
 import dev.zilath.verifier.core.VerificationContext
@@ -53,13 +54,13 @@ class MdocCredentialVerifierTest {
     private val nonce = "nonce-of-transaction-1"
     private val wallet = TestWallet()
 
-    /** Counts its calls, and trusts nobody: none of these tests may get as far as asking it. */
+    /** Counts its calls, and trusts nobody: a response that gets as far as asking it ends there. */
     private class CountingTrustEvaluator : TrustEvaluator {
         var calls = 0
 
         override fun evaluate(issuerChain: dev.zilath.verifier.core.IssuerTrustInput): TrustDecision {
             calls++
-            return TrustDecision.Untrusted("counting evaluator")
+            return TrustDecision.Untrusted(UNTRUSTED)
         }
     }
 
@@ -75,6 +76,7 @@ class MdocCredentialVerifierTest {
         trustEvaluator = trust,
         statusChecker = { _, _ -> CredentialStatus.UNKNOWN },
         presentationLimits = limits,
+        requestedClaims = RequestedClaims(listOf(AGE_CLAIM)),
         mdocBinding = mdocBinding,
     )
 
@@ -83,8 +85,9 @@ class MdocCredentialVerifierTest {
         ctx: VerificationContext = context(),
         verifier: MdocCredentialVerifier = MdocCredentialVerifier(),
     ): VerificationResult.Rejected {
+        val asked = trust.calls
         val result = verifier.verify(RawPresentation.MdocPresentation(encoded), ctx)
-        assertThat(trust.calls).isZero()
+        assertThat(trust.calls).isEqualTo(asked)
         return result as VerificationResult.Rejected
     }
 
@@ -101,13 +104,23 @@ class MdocCredentialVerifierTest {
 
     private fun valid(): CborMap = wallet.deviceResponse(binding, nonce)
 
-    /** What every response that passes the checks written so far gets, until the rest are. */
-    private fun assertPassesTheChecksSoFar(result: VerificationResult.Rejected) =
-        assertRejected(result, RejectionReason.UNSUPPORTED_FORMAT, MdocPhrases.NOT_COMPLETE)
+    /** A response that passes every check before trust: trust is asked once, and says no. */
+    private fun assertReachesTrust(
+        encoded: String,
+        ctx: VerificationContext = context(),
+        verifier: MdocCredentialVerifier = MdocCredentialVerifier(),
+    ) {
+        val asked = trust.calls
+        val result = verifier.verify(RawPresentation.MdocPresentation(encoded), ctx)
+        assertThat(trust.calls).isEqualTo(asked + 1)
+        assertRejected(result as VerificationResult.Rejected, RejectionReason.UNTRUSTED_ISSUER, UNTRUSTED)
+    }
+
+    private fun assertReachesTrust(response: DataItem) = assertReachesTrust(response.base64Url())
 
     @Test
-    fun `a well-formed response passes every check before trust, and is not accepted yet`() {
-        assertPassesTheChecksSoFar(verify(valid()))
+    fun `a well-formed response passes every check before trust`() {
+        assertReachesTrust(valid())
     }
 
     @Test
@@ -134,7 +147,7 @@ class MdocCredentialVerifierTest {
             RejectionReason.MALFORMED,
             MdocPhrases.TOO_LONG,
         )
-        assertPassesTheChecksSoFar(verify(encoded, context(limits = PresentationLimits(maxLength = encoded.length))))
+        assertReachesTrust(encoded, context(limits = PresentationLimits(maxLength = encoded.length)))
         val engine = CountingEngine()
         verify("x".repeat(11), context(limits = PresentationLimits(maxLength = 10)), MdocCredentialVerifier(engine))
         assertThat(engine.calls).isZero()
@@ -150,7 +163,7 @@ class MdocCredentialVerifierTest {
             MdocPhrases.TOO_LONG,
         )
         val atTheEdge = MdocCredentialVerifier(maxDeviceResponseBytes = bytes.size)
-        assertPassesTheChecksSoFar(verify(encoded, verifier = atTheEdge))
+        assertReachesTrust(encoded, verifier = atTheEdge)
         val engine = CountingEngine()
         val tooMany = ByteArray(MdocCredentialVerifier.DEFAULT_MAX_DEVICE_RESPONSE_BYTES + 1)
         // Within the context's limit on the text, which is 1 MiB.
@@ -220,17 +233,6 @@ class MdocCredentialVerifierTest {
         )
         assertRejected(verify(valid().with("documents", Tstr("x"))), RejectionReason.MALFORMED, MdocPhrases.NO_DOCUMENT)
     }
-
-    /** A map encoded by hand from encoded values: the one way to send a key twice, since a decoded map keeps one. */
-    private fun encodedMap(vararg pairs: Pair<DataItem, ByteArray>): ByteArray {
-        check(pairs.size < 24) { "a one-byte map header holds fewer than 24 pairs" }
-        return pairs.fold(byteArrayOf((0xa0 + pairs.size).toByte())) { bytes, (key, value) ->
-            bytes + Cbor.encode(key) + value
-        }
-    }
-
-    private fun CborMap.encodedPairs(): Array<Pair<DataItem, ByteArray>> =
-        items.entries.map { it.key to Cbor.encode(it.value) }.toTypedArray()
 
     private fun encoded(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 
@@ -332,8 +334,8 @@ class MdocCredentialVerifierTest {
 
     @Test
     fun `the issuer signs with ES256, ES384 or ES512 on the curve its hash goes with`() {
-        assertPassesTheChecksSoFar(verify(TestWallet(EcCurve.P384).deviceResponse(binding, nonce)))
-        assertPassesTheChecksSoFar(verify(TestWallet(EcCurve.P521).deviceResponse(binding, nonce)))
+        assertReachesTrust(TestWallet(EcCurve.P384).deviceResponse(binding, nonce))
+        assertReachesTrust(TestWallet(EcCurve.P521).deviceResponse(binding, nonce))
         val refused =
             listOf(
                 wallet.deviceResponse(binding, nonce, issuerAlgorithm = (-35).toDataItem()),
@@ -357,11 +359,11 @@ class MdocCredentialVerifierTest {
 
     @Test
     fun `the certificate chain is read from either header, as one certificate or an array`() {
-        assertPassesTheChecksSoFar(verify(wallet.deviceResponse(binding, nonce, x5chain = X5chainPlace.PROTECTED)))
+        assertReachesTrust(wallet.deviceResponse(binding, nonce, x5chain = X5chainPlace.PROTECTED))
         val other = TestWallet().issuerCertificate
         val asArray = X509CertChain(listOf(wallet.issuerCertificate, other)).toDataItem()
         assertThat(asArray).isInstanceOf(CborArray::class.java)
-        assertPassesTheChecksSoFar(verify(wallet.deviceResponse(binding, nonce, x5chainValue = asArray)))
+        assertReachesTrust(wallet.deviceResponse(binding, nonce, x5chainValue = asArray))
     }
 
     @Test
@@ -427,7 +429,7 @@ class MdocCredentialVerifierTest {
 
     @Test
     fun `the device signs with ES256, ES384 or ES512 on the curve of its key`() {
-        assertPassesTheChecksSoFar(verify(wallet.deviceResponse(binding, nonce, deviceCurve = EcCurve.P384)))
+        assertReachesTrust(wallet.deviceResponse(binding, nonce, deviceCurve = EcCurve.P384))
         val refused =
             listOf(
                 wallet.deviceResponse(binding, nonce, deviceAlgorithm = (-35).toDataItem()),
@@ -448,15 +450,26 @@ class MdocCredentialVerifierTest {
     }
 
     @Test
-    fun `no cut and no changed byte of a response makes the verifier throw or ask for trust`() {
-        val bytes = Cbor.encode(valid())
-        val encoder = Base64.getUrlEncoder().withoutPadding()
+    fun `no cut and no changed byte of a response is accepted or makes the verifier throw`() {
+        val response = valid()
+        val bytes = Cbor.encode(response)
+        val anchor = X509TrustAnchor(MdocFixtures.javaCertificate(wallet.issuerCertificate))
+        val pinned = X509TrustEvaluator(listOf(anchor), context().clock)
+        val ctx = context().copy(trustEvaluator = pinned)
+        val verifier = MdocCredentialVerifier()
+
+        fun verifyBytes(broken: ByteArray) = verifier.verify(RawPresentation.MdocPresentation(encoded(broken)), ctx)
+        MdocFixtures.assertVerified(verifyBytes(bytes))
         for (length in 0 until bytes.size) {
-            verify(encoder.encodeToString(bytes.copyOf(length)))
+            assertThat(verifyBytes(bytes.copyOf(length)))
+                .`as`("cut at %s", length)
+                .isInstanceOf(VerificationResult.Rejected::class.java)
         }
         for (index in bytes.indices) {
             val changed = bytes.copyOf().also { it[index] = (it[index].toInt() xor 0xFF).toByte() }
-            verify(encoder.encodeToString(changed))
+            assertThat(verifyBytes(changed))
+                .`as`("changed byte %s", index)
+                .isInstanceOf(VerificationResult.Rejected::class.java)
         }
     }
 
@@ -473,5 +486,10 @@ class MdocCredentialVerifierTest {
         private val failure: Throwable,
     ) : MdocEngine {
         override fun read(deviceResponse: ByteArray): UnverifiedDocument = throw failure
+    }
+
+    private companion object {
+        const val UNTRUSTED = "counting evaluator"
+        val AGE_CLAIM = MdocFixtures.claim("eu.europa.ec.av.1", "age_over_18")
     }
 }

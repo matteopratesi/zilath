@@ -17,7 +17,12 @@
 package dev.zilath.verifier.mdoc
 
 import com.nimbusds.jose.jwk.Curve
+import dev.zilath.verifier.core.MdocRequestBinding
 import dev.zilath.verifier.core.RejectionReason
+import kotlinx.serialization.json.JsonObject
+import java.math.BigInteger
+import java.time.Instant
+import java.util.concurrent.CancellationException
 
 /**
  * The part of mdoc verification that belongs to an ISO/IEC 18013-5 library: decoding a
@@ -32,7 +37,9 @@ internal interface MdocEngine {
     /**
      * Decodes [deviceResponse] and checks its structure, without checking any signature: CBOR
      * with no map key sent twice, a DeviceResponse version "1.0" with status 0 and exactly one
-     * document, and nothing else.
+     * document, and nothing else; in the document, signatures and device signed elements encoded
+     * as the engine checks them, and a Mobile Security Object version "1.0" that encodes again to
+     * the bytes the issuer signed.
      *
      * @throws MdocRejection for each defect of the input it looks for. Any other exception is a
      *   defect it did not look for, which the verifier reports as a DeviceResponse that does not
@@ -69,7 +76,64 @@ internal interface UnverifiedDocument {
 
     /** How the device authenticated the response. */
     val deviceAuthentication: DeviceAuthentication
+
+    /**
+     * Verifies this very document, not another reading of it: the issuer signature with the key of
+     * the signer's certificate, the digests of the elements, the validity of the Mobile Security
+     * Object at [at], and the device signature over the session [binding] and [nonce] describe.
+     * It decides no trust: whose key the signature verifies with is for the caller to judge, by
+     * [VerifiedDocument.signerCertificate] and [VerifiedDocument.signerKey].
+     *
+     * @throws MdocRejection for every defect of the response. Any other exception is a failure of
+     *   the verification itself.
+     */
+    fun verify(
+        binding: MdocRequestBinding,
+        nonce: String,
+        at: Instant,
+    ): VerifiedDocument
 }
+
+/**
+ * A document whose signatures and digests [UnverifiedDocument.verify] found good, for the key it
+ * names. It is worth what that key is worth.
+ */
+internal interface VerifiedDocument {
+    /** The `docType`, the same in the document and in the Mobile Security Object. */
+    val docType: String
+
+    /** The certificate, as DER, whose key the issuer signature was verified with. */
+    val signerCertificate: ByteArray
+
+    /** The key the issuer signature was verified with. */
+    val signerKey: SignerKey
+
+    /** Whether the Mobile Security Object has a `status`, of any form, readable or not. */
+    val hasStatus: Boolean
+
+    /**
+     * The elements of [wanted] that the document carries, signed by the issuer: namespace, then
+     * element, then value. An element that is not among them is left out, whatever its value; one
+     * the device signed is never among them.
+     *
+     * @throws MdocRejection when one of them has a value of a type this module does not hand over,
+     *   or reads as something other than what the issuer signed.
+     */
+    fun issuerSignedElements(wanted: Set<ElementName>): JsonObject
+}
+
+/** An elliptic curve public key as the point it is, with nothing else a JWK may say about it. */
+internal data class SignerKey(
+    val curve: Curve,
+    val x: BigInteger,
+    val y: BigInteger,
+)
+
+/** A data element of an mdoc: its identifier within its namespace. */
+internal data class ElementName(
+    val namespace: String,
+    val element: String,
+)
 
 /** The `deviceAuth` of a document, as far as it can be read before any signature is checked. */
 internal sealed interface DeviceAuthentication {
@@ -92,12 +156,13 @@ internal sealed interface DeviceAuthentication {
 
 /**
  * Carries a rejection out of the verification pipeline: [MdocCredentialVerifier.verify] returns it
- * as a rejection. [detail] is always one of the fixed phrases of this module, never text from
- * the presentation or from an exception.
+ * as a rejection. [detail] is one of the fixed phrases of this module, never text from the
+ * presentation or from an exception; for an issuer that is not trusted, it is what the trust
+ * evaluator says, if anything.
  */
 internal class MdocRejection(
     val reason: RejectionReason,
-    val detail: String,
+    val detail: String?,
 ) : RuntimeException(detail)
 
 /** Ends a verification with [reason] and the fixed phrase [detail]. */
@@ -105,3 +170,26 @@ internal fun reject(
     reason: RejectionReason,
     detail: String,
 ): Nothing = throw MdocRejection(reason, detail)
+
+/**
+ * Runs [block] over something a wallet sent: an exception it throws is a defect of what was sent,
+ * and becomes a rejection as malformed with the fixed phrase [detail]. A [MdocRejection] keeps its
+ * own reason. An interruption of the thread and a cancellation say nothing about the response,
+ * and go through as they are, the thread's interrupted status set again.
+ */
+internal inline fun <T> rejectingDefects(
+    detail: String,
+    block: () -> T,
+): T =
+    try {
+        block()
+    } catch (rejection: MdocRejection) {
+        throw rejection
+    } catch (interruption: InterruptedException) {
+        Thread.currentThread().interrupt()
+        throw interruption
+    } catch (cancellation: CancellationException) {
+        throw cancellation
+    } catch (ignored: Exception) {
+        reject(RejectionReason.MALFORMED, detail)
+    }

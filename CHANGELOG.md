@@ -44,13 +44,13 @@ that can silently let something through.
 ### Added
 
 - `verifier-mdoc`, a new module for ISO/IEC 18013-5 mdoc verification, with Multipaz 0.103.0
-  as the one new dependency. So far it has the OpenID4VP session transcript;
-  `X509TrustAnchor` and `X509TrustEvaluator`, issuer trust by path validation to a
-  configured list of certificates, which holds a path to the path length and the name
-  constraints of the certificate it ends at; and the checks of a DeviceResponse that come before
-  trust and signatures, in a verifier that is still internal and rejects every presentation
-  once they pass. **Not released**: it verifies no presentation yet and is not part of any
-  published version.
+  as the one new dependency. `MdocCredentialVerifier` verifies a DeviceResponse with one
+  document, presented over OpenID4VP, and hands over the requested elements the issuer signed and
+  nothing else. `X509TrustAnchor` and `X509TrustEvaluator` are issuer trust by path validation to
+  a configured list of certificates, which holds a path to the path length and the name
+  constraints of the certificate it ends at. A document with a `status` is rejected, since no
+  status is checked for an mdoc yet. **Not released**: no flow asks for an mdoc yet, and the
+  module is not part of any published version.
 
 ## [0.5.0] — 2026-10-16
 
