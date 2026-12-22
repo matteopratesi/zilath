@@ -312,6 +312,25 @@ class X509TrustEvaluatorTest {
     }
 
     @Test
+    fun `when the anchor a CA of the chain stands for refuses the path, another root may still validate it`() {
+        val keys = TestPki.keyPair()
+        // A root on the list that allows no CA below it, and the same name and key certified by
+        // another root of the list, which allows one.
+        val tight = TestPki.certificate("Cross", keys = keys, pathLength = 0)
+        val other = TestPki.certificate("Other root")
+        val crossCertificate = TestPki.certificate("Cross", issuer = other, keys = keys)
+        val ca = TestPki.certificate("Below cross", issuer = crossCertificate)
+        val signer = TestPki.certificate("Cross signer", issuer = ca, ca = false)
+        val anchors =
+            listOf(
+                X509TrustAnchor(tight.certificate, setOf("tight")),
+                X509TrustAnchor(other.certificate, setOf("other")),
+            )
+        val decision = trusted(X509TrustEvaluator(anchors, clock).evaluate(input(signer, ca, crossCertificate)))
+        assertThat(decision.credentialTypes).containsExactly("other")
+    }
+
+    @Test
     fun `an intermediate anchor with path length 0 vouches for a signer it issued`() {
         val limited = TestPki.certificate("Limited intermediate", issuer = root, pathLength = 0)
         val direct = TestPki.certificate("Direct", issuer = limited, ca = false)
