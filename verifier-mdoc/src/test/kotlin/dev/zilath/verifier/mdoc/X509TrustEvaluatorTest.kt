@@ -154,13 +154,227 @@ class X509TrustEvaluatorTest {
         val signerOfBoth = TestPki.certificate("Renewed signer", issuer = intermediateOfBoth, ca = false)
         val asAnchors =
             listOf(
-                X509TrustAnchor(expired.certificate, setOf("expired")),
-                X509TrustAnchor(valid.certificate, setOf("valid")),
+                X509TrustAnchor(expired.certificate, setOf("renewed.doctype")),
+                X509TrustAnchor(valid.certificate, setOf("renewed.doctype")),
             )
         for (anchors in listOf(asAnchors, asAnchors.reversed())) {
             val decision = trusted(X509TrustEvaluator(anchors, clock).evaluate(input(signerOfBoth, intermediateOfBoth)))
-            assertThat(decision.credentialTypes).containsExactly("valid")
+            assertThat(decision.credentialTypes).containsExactly("renewed.doctype")
         }
+    }
+
+    @Test
+    fun `a chain that carries the expired copy of a CA renewed with the same key is trusted by the renewed one`() {
+        val keys = TestPki.keyPair()
+        val old =
+            TestPki.certificate(
+                "Renewed root",
+                keys = keys,
+                notBefore = Instant.parse("2025-01-01T00:00:00Z"),
+                notAfter = Instant.parse("2026-06-01T00:00:00Z"),
+            )
+        val renewed = TestPki.certificate("Renewed root", keys = keys)
+        val signerOfBoth = TestPki.certificate("Renewed signer", issuer = renewed, ca = false)
+        val both =
+            listOf(
+                X509TrustAnchor(old.certificate, setOf("renewed.doctype")),
+                X509TrustAnchor(renewed.certificate, setOf("renewed.doctype")),
+            )
+        for (anchors in listOf(both, both.reversed(), listOf(both.last()))) {
+            val decision = trusted(X509TrustEvaluator(anchors, clock).evaluate(input(signerOfBoth, old)))
+            assertThat(decision.credentialTypes).containsExactly("renewed.doctype")
+            assertThat(decision.issuerKeys).containsExactly(keyOf(signerOfBoth))
+        }
+    }
+
+    @Test
+    fun `a CA of the chain stands for an anchor only with both its name and its key`() {
+        val sameName = TestPki.certificate("Root")
+        val belowSameName = TestPki.certificate("Below same name", issuer = sameName, ca = false)
+        assertUntrusted(evaluator(root).evaluate(input(belowSameName, sameName)))
+        val sameKey = TestPki.certificate("Other root", keys = root.keys)
+        val belowSameKey = TestPki.certificate("Below same key", issuer = sameKey, ca = false)
+        assertUntrusted(evaluator(root).evaluate(input(belowSameKey, sameKey)))
+    }
+
+    @Test
+    fun `a certificate with the name and key of a CA anchor stands for it only as a CA above the signer`() {
+        val other = TestPki.certificate("Other CA")
+        // The name and key of Root, but not a CA, long expired, and signed by another key.
+        val copy =
+            TestPki.certificate(
+                "Root",
+                issuer = other,
+                ca = false,
+                notBefore = Instant.parse("2019-01-01T00:00:00Z"),
+                notAfter = Instant.parse("2020-01-01T00:00:00Z"),
+                keys = root.keys,
+            )
+        // As the signer it would be trusted with Root's key and none of its own fields examined.
+        assertUntrusted(evaluator(root, other).evaluate(input(copy)))
+        // Above the signer it is not a CA, so it stands for nothing.
+        val signedByRoot = TestPki.certificate("Signed by root", issuer = root, ca = false)
+        assertUntrusted(evaluator(root, other).evaluate(input(signedByRoot, copy)))
+    }
+
+    @Test
+    fun `a pinned signer that is not a CA vouches for nothing through a CA with its name and key`() {
+        val pinned = TestPki.certificate("Pinned", ca = false)
+        val copy = TestPki.certificate("Pinned", keys = pinned.keys)
+        val below = TestPki.certificate("Below the copy", issuer = copy, ca = false)
+        assertUntrusted(evaluator(pinned).evaluate(input(below, copy)))
+    }
+
+    @Test
+    fun `anchors with the same name and key but different doc types are refused`() {
+        val keys = TestPki.keyPair()
+        val first = TestPki.certificate("Renewed root", keys = keys)
+        val second = TestPki.certificate("Renewed root", keys = keys)
+        val message = "anchors with the same name and key must have the same doc types"
+        val differing =
+            listOf(setOf("a") to setOf("b"), setOf("a") to emptySet(), setOf("a") to null, null to setOf("a"))
+        for ((one, other) in differing) {
+            val anchors = listOf(X509TrustAnchor(first.certificate, one), X509TrustAnchor(second.certificate, other))
+            for (order in listOf(anchors, anchors.reversed())) {
+                assertThatThrownBy { X509TrustEvaluator(order, clock) }
+                    .isInstanceOf(IllegalArgumentException::class.java)
+                    .hasMessage(message)
+            }
+        }
+    }
+
+    @Test
+    fun `anchors with the same name and key and the same doc types are accepted`() {
+        val keys = TestPki.keyPair()
+        val first = TestPki.certificate("Renewed root", keys = keys)
+        val second = TestPki.certificate("Renewed root", keys = keys)
+        for (types in listOf(setOf("a"), null, emptySet())) {
+            val anchors = listOf(X509TrustAnchor(first.certificate, types), X509TrustAnchor(second.certificate, types))
+            assertThat(X509TrustEvaluator(anchors, clock)).isNotNull()
+        }
+    }
+
+    @Test
+    fun `anchors that differ in name or in key may have different doc types`() {
+        val sameKeyOtherName = TestPki.certificate("Other name", keys = root.keys)
+        val sameNameOtherKey = TestPki.certificate("Root")
+        val anchors =
+            listOf(
+                X509TrustAnchor(root.certificate, setOf("a")),
+                X509TrustAnchor(sameKeyOtherName.certificate, setOf("b")),
+                X509TrustAnchor(sameNameOtherKey.certificate, null),
+            )
+        assertThat(X509TrustEvaluator(anchors, clock)).isNotNull()
+    }
+
+    private val limitedRoot = TestPki.certificate("Limited root", pathLength = 0)
+    private val belowLimited = TestPki.certificate("Below limited", issuer = limitedRoot)
+    private val signerBelowLimited = TestPki.certificate("Deep signer", issuer = belowLimited, ca = false)
+
+    @Test
+    fun `a root with path length 0 vouches for a signer it issued`() {
+        val direct = TestPki.certificate("Direct", issuer = limitedRoot, ca = false)
+        assertTrusted(evaluator(limitedRoot).evaluate(input(direct)))
+        assertTrusted(evaluator(limitedRoot).evaluate(input(direct, limitedRoot)))
+    }
+
+    @Test
+    fun `a root with path length 0 does not vouch for a CA below it, by path validation`() {
+        assertUntrusted(evaluator(limitedRoot).evaluate(input(signerBelowLimited, belowLimited)))
+    }
+
+    @Test
+    fun `a root with path length 0 does not vouch for a CA below it, when the chain carries the root`() {
+        assertUntrusted(evaluator(limitedRoot).evaluate(input(signerBelowLimited, belowLimited, limitedRoot)))
+    }
+
+    @Test
+    fun `a root with path length 1 vouches for one CA below`() {
+        val limited = TestPki.certificate("Limited root", pathLength = 1)
+        val ca = TestPki.certificate("Limited intermediate", issuer = limited)
+        val below = TestPki.certificate("Below", issuer = ca, ca = false)
+        assertTrusted(evaluator(limited).evaluate(input(below, ca)))
+        assertTrusted(evaluator(limited).evaluate(input(below, ca, limited)))
+    }
+
+    @Test
+    fun `when the chain carries a CA that stands for several anchors, each of them is tried`() {
+        val keys = TestPki.keyPair()
+        val tight = TestPki.certificate("Shared root", keys = keys, pathLength = 0)
+        val loose = TestPki.certificate("Shared root", keys = keys, pathLength = 1)
+        val older = TestPki.certificate("Shared root", keys = keys, notBefore = Instant.parse("2025-01-01T00:00:00Z"))
+        val ca = TestPki.certificate("Shared intermediate", issuer = loose)
+        val signer = TestPki.certificate("Shared signer", issuer = ca, ca = false)
+        val anchors = listOf(X509TrustAnchor(tight.certificate), X509TrustAnchor(loose.certificate))
+        for (order in listOf(anchors, anchors.reversed())) {
+            assertTrusted(X509TrustEvaluator(order, clock).evaluate(input(signer, ca, older)))
+        }
+    }
+
+    @Test
+    fun `when the anchor a CA of the chain stands for refuses the path, another root may still validate it`() {
+        val keys = TestPki.keyPair()
+        // A root on the list that allows no CA below it, and the same name and key certified by
+        // another root of the list, which allows one.
+        val tight = TestPki.certificate("Cross", keys = keys, pathLength = 0)
+        val other = TestPki.certificate("Other root")
+        val crossCertificate = TestPki.certificate("Cross", issuer = other, keys = keys)
+        val ca = TestPki.certificate("Below cross", issuer = crossCertificate)
+        val signer = TestPki.certificate("Cross signer", issuer = ca, ca = false)
+        val anchors =
+            listOf(
+                X509TrustAnchor(tight.certificate, setOf("tight")),
+                X509TrustAnchor(other.certificate, setOf("other")),
+            )
+        val decision = trusted(X509TrustEvaluator(anchors, clock).evaluate(input(signer, ca, crossCertificate)))
+        assertThat(decision.credentialTypes).containsExactly("other")
+    }
+
+    @Test
+    fun `an intermediate anchor with path length 0 vouches for a signer it issued`() {
+        val limited = TestPki.certificate("Limited intermediate", issuer = root, pathLength = 0)
+        val direct = TestPki.certificate("Direct", issuer = limited, ca = false)
+        assertTrusted(evaluator(limited).evaluate(input(direct)))
+        assertTrusted(evaluator(limited).evaluate(input(direct, limited, root)))
+    }
+
+    private val confined = TestPki.certificate("Confined root", permittedSubtree = "O=Allowed")
+    private val inside = TestPki.certificate("Inside", issuer = confined, ca = false, subject = "O=Allowed,CN=Leaf")
+    private val outside = TestPki.certificate("Outside", issuer = confined, ca = false, subject = "O=Other,CN=Leaf")
+
+    @Test
+    fun `a root that permits one subtree vouches for a name inside it, by path validation`() {
+        assertTrusted(evaluator(confined).evaluate(input(inside)))
+    }
+
+    @Test
+    fun `a root that permits one subtree vouches for a name inside it, when the chain carries the root`() {
+        assertTrusted(evaluator(confined).evaluate(input(inside, confined)))
+    }
+
+    @Test
+    fun `a root that permits one subtree does not vouch for a name outside it, by path validation`() {
+        assertUntrusted(evaluator(confined).evaluate(input(outside)))
+    }
+
+    @Test
+    fun `a root that permits one subtree does not vouch for a name outside it, when the chain carries the root`() {
+        assertUntrusted(evaluator(confined).evaluate(input(outside, confined)))
+    }
+
+    @Test
+    fun `a CA anchor with name constraints that is not self-signed is refused at construction`() {
+        val confinedIntermediate =
+            TestPki.certificate("Confined intermediate", issuer = root, permittedSubtree = "O=Allowed")
+        assertThatThrownBy { X509TrustEvaluator(listOf(X509TrustAnchor(confinedIntermediate.certificate)), clock) }
+            .isInstanceOf(IllegalArgumentException::class.java)
+    }
+
+    @Test
+    fun `an anchor whose name constraints do not parse is refused at construction`() {
+        val broken = TestPki.certificate("Broken root", malformedNameConstraints = true)
+        assertThatThrownBy { X509TrustEvaluator(listOf(X509TrustAnchor(broken.certificate)), clock) }
+            .isInstanceOf(IllegalArgumentException::class.java)
     }
 
     @Test
