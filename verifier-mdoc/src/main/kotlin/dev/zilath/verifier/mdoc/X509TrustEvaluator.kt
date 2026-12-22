@@ -44,8 +44,9 @@ import java.util.Date
  * The signer, the first certificate of the chain, is trusted when
  * - the chain contains a certificate of the trust list (the signer itself, an intermediate
  *   or a root), or above the signer a CA certificate with the name and key of a CA of the
- *   list, and the part of the chain below it is a valid path to the certificate of the list;
- *   what lies above it is not examined; or
+ *   list, and the part of the chain below it is a valid path to a certificate of the list it
+ *   stands for; the first certificate of the chain that stands for any decides, and what lies
+ *   above it is not examined; or
  * - the chain is a valid path to one of the CA certificates of the list, the first in the
  *   order of the list to which it is.
  *
@@ -129,13 +130,18 @@ class X509TrustEvaluator(
         val valid = anchors.filter { it.isValidAt(at) }
         val match =
             chain.withIndex().firstNotNullOfOrNull { (index, certificate) ->
-                valid.anchorFor(certificate, index)?.let { index to it }
+                valid.anchorsFor(certificate, index).takeIf { it.isNotEmpty() }?.let { index to it }
             }
         val anchor =
             if (match != null) {
                 val (position, found) = match
-                if (position > 0) validatePath(chain.subList(0, position), found, at)
-                found
+                // The signer itself is on the list: there is no path below it to validate.
+                if (position == 0) {
+                    found.first()
+                } else {
+                    val below = chain.subList(0, position)
+                    found.firstOrNull { validates(below, it, at) } ?: error("no anchor validates the path below")
+                }
             } else {
                 // PKIX does not ask a trust anchor to be a CA: the anchors that are not stay out.
                 // None that validates the chain: nothing decides, and evaluate() says untrusted.
@@ -145,23 +151,27 @@ class X509TrustEvaluator(
     }
 
     /**
-     * The anchor that [certificate], at [index] of the chain, stands for: one with the same bytes,
-     * or else, above the signer, a CA with the same name and key as [certificate], itself a CA
-     * certificate: a CA renewed with its key, whose old certificate the issuer still sends. For
-     * path validation an anchor is a name and a key (RFC 5280 §6.1.1 (d)), so the certificate is
-     * set aside and the anchor takes its place.
+     * The anchors that [certificate], at [index] of the chain, stands for, in the order they are
+     * tried: those with the same bytes, then, above the signer, the CAs with the same name and
+     * key as [certificate], itself a CA certificate: a CA renewed with its key, whose old
+     * certificate the issuer still sends. For path validation an anchor is a name and a key
+     * (RFC 5280 §6.1.1 (d)), so the certificate is set aside and the anchor takes its place.
+     * Anchors with one name and key may differ in path length or name constraints, so each is
+     * tried until one validates the path below.
      *
      * Only the signer may be matched by an anchor that is not a CA: a pinned document signer
      * vouches for itself, never for a certificate its key happened to sign. The signer is never
      * matched by name and key: it would then be trusted with none of its own fields examined,
      * its dates and key usage included.
      */
-    private fun List<X509TrustAnchor>.anchorFor(
+    private fun List<X509TrustAnchor>.anchorsFor(
         certificate: X509Certificate,
         index: Int,
-    ): X509TrustAnchor? =
-        firstOrNull { it.certificate == certificate && (index == 0 || it.isCa) }
-            ?: firstOrNull { index > 0 && certificate.isCaCertificate && it.isCa && it.hasNameAndKeyOf(certificate) }
+    ): List<X509TrustAnchor> =
+        (
+            filter { it.certificate == certificate && (index == 0 || it.isCa) } +
+                filter { index > 0 && certificate.isCaCertificate && it.isCa && it.hasNameAndKeyOf(certificate) }
+        ).distinct()
 
     /**
      * The signer's public key as a JWK, built from the key itself: Nimbus' `JWK.parse` of an

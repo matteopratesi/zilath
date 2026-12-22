@@ -298,6 +298,20 @@ class X509TrustEvaluatorTest {
     }
 
     @Test
+    fun `when the chain carries a CA that stands for several anchors, each of them is tried`() {
+        val keys = TestPki.keyPair()
+        val tight = TestPki.certificate("Shared root", keys = keys, pathLength = 0)
+        val loose = TestPki.certificate("Shared root", keys = keys, pathLength = 1)
+        val older = TestPki.certificate("Shared root", keys = keys, notBefore = Instant.parse("2025-01-01T00:00:00Z"))
+        val ca = TestPki.certificate("Shared intermediate", issuer = loose)
+        val signer = TestPki.certificate("Shared signer", issuer = ca, ca = false)
+        val anchors = listOf(X509TrustAnchor(tight.certificate), X509TrustAnchor(loose.certificate))
+        for (order in listOf(anchors, anchors.reversed())) {
+            assertTrusted(X509TrustEvaluator(order, clock).evaluate(input(signer, ca, older)))
+        }
+    }
+
+    @Test
     fun `an intermediate anchor with path length 0 vouches for a signer it issued`() {
         val limited = TestPki.certificate("Limited intermediate", issuer = root, pathLength = 0)
         val direct = TestPki.certificate("Direct", issuer = limited, ca = false)
