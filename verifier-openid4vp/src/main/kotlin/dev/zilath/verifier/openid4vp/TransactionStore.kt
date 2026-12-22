@@ -125,7 +125,7 @@ enum class TransactionState { CREATED, PRESENTED, VERIFIED, REJECTED }
  * - no read returns them after [expiresAt], on any store;
  * - they leave the store at the first of: the flow's next call on this transaction after
  *   [expiresAt] (any of them — a poll, with any token; a wallet POST; a request object
- *   fetch; a response code — redacts the entry in place); the store's own redaction or
+ *   fetch, in a flow that has one; a response code — redacts the entry in place); the store's own redaction or
  *   removal. [InMemoryTransactionStore]
  *   redacts within 30 seconds of [expiresAt] even in an idle process, and removes the entry
  *   a minute later.

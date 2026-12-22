@@ -80,12 +80,14 @@ internal class TransactionLifecycle(
                 responseEncryptionKey = kind.newResponseKey?.invoke(),
             ),
         )
-        return Opened(id, pollToken)
+        return Opened(id, nonce, pollToken)
     }
 
     /** What [open] hands to the flow. */
     class Opened(
         val id: TransactionId,
+        /** For the request, and only for a flow that sends it by value. */
+        val nonce: String,
         val pollToken: PollToken,
     )
 

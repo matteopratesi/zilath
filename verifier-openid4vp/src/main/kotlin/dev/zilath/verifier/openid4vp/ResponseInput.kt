@@ -17,9 +17,11 @@
 package dev.zilath.verifier.openid4vp
 
 import dev.zilath.verifier.core.RejectionReason
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /*
@@ -28,24 +30,46 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 
 /**
- * Refuses a response body larger than [RelyingPartyConfiguration.maxWalletResponseLength]
- * before any profile decodes it. The fourth internal review found the servlet container's
+ * Refuses a response body larger than [maxLength], which is the configuration's
+ * `maxWalletResponseLength`, before any profile decodes it. The fourth internal review found the servlet container's
  * form limit to be the only bound: a well-formed JWE of several MiB, encrypted to the RP's
  * PUBLISHED key, was base64-decoded, decrypted and parsed in full before being rejected.
  * Checked here rather than in each profile so a third-party profile is covered too.
  */
 internal fun checkWalletResponseSize(
     body: DirectPostBody,
-    config: RelyingPartyConfiguration,
+    maxLength: Int,
 ) {
     val length = body.parameters.entries.sumOf { (name, value) -> name.length.toLong() + value.length }
-    if (length > config.maxWalletResponseLength) {
+    if (length > maxLength) {
         flowReject(RejectionReason.MALFORMED, "wallet response exceeds the size limit")
     }
 }
 
 /**
- * Extracts the compact SD-JWT presentation for the requested credential from `vp_token`.
+ * The response JSON of an unencrypted `direct_post`, whose `vp_token` and `state` are form
+ * parameters of their own.
+ */
+internal fun plainResponseOf(body: DirectPostBody): JsonObject {
+    val vpToken = body.parameters["vp_token"] ?: flowReject(RejectionReason.MALFORMED, "missing vp_token parameter")
+    // The form parameter is either the JSON object of OpenID4VP 1.0 or, in the legacy
+    // shape, the presentation itself. Anything that does not parse as a JSON structure
+    // is the latter: kotlinx reads an unquoted token as a NON-string primitive, which
+    // must not stand in for the presentation string.
+    val parsedVpToken =
+        runCatching { Json.parseToJsonElement(vpToken) }
+            .getOrNull()
+            ?.takeIf { it is JsonObject || it is JsonArray }
+            ?: JsonPrimitive(vpToken)
+    return buildJsonObject {
+        put("vp_token", parsedVpToken)
+        body.parameters["state"]?.let { put("state", JsonPrimitive(it)) }
+    }
+}
+
+/**
+ * Extracts the presentation for the requested credential from `vp_token`: a compact SD-JWT, or
+ * a base64url DeviceResponse.
  *
  * OpenID4VP 1.0 §8.1: an object keyed by credential query id, each value an array of
  * presentations, which "MUST contain only one Presentation" unless the query set

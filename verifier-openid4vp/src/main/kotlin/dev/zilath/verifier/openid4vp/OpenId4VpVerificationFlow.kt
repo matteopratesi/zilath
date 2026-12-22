@@ -32,7 +32,8 @@ import java.time.Clock
  * outcome, and the checkout keeps polling the first result.
  *
  * It serves SD-JWT VC only: [start] refuses a request for an mdoc, whose device signature
- * covers a session transcript this flow does not build.
+ * covers a session transcript this flow does not build. [AgeVerificationFlow] serves the one
+ * mdoc there is a flow for, the Proof of Age.
  *
  * [close] closes the store only when the flow created it ([withInMemoryStore]); a store
  * passed to the constructor is its owner's to close. A Spring bean of this class is closed
@@ -106,7 +107,7 @@ class OpenId4VpVerificationFlow(
         transaction: Transaction,
         body: DirectPostBody,
     ): VerificationResult {
-        checkWalletResponseSize(body, config)
+        checkWalletResponseSize(body, config.maxWalletResponseLength)
         val payload = config.profile.decodeWalletResponse(body, config, transaction.responseEncryptionKey)
         checkState(payload, transaction)
         checkEchoedNonce(payload, transaction)
