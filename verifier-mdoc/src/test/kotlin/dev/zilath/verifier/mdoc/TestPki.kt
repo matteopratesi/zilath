@@ -48,10 +48,11 @@ internal class TestCertificate(
 internal object TestPki {
     private var serial = 1L
 
-    fun keyPair(): KeyPair =
+    /** A P-256 key pair, or a 2048-bit one when [algorithm] is RSA. */
+    fun keyPair(algorithm: String = "EC"): KeyPair =
         KeyPairGenerator
-            .getInstance("EC")
-            .apply { initialize(256) }
+            .getInstance(algorithm)
+            .apply { initialize(if (algorithm == "RSA") 2048 else 256) }
             .generateKeyPair()
 
     /**
@@ -96,7 +97,8 @@ internal object TestPki {
         if (malformedNameConstraints) builder.addExtension(Extension.nameConstraints, false, DERNull.INSTANCE)
         val usage = if (ca) KeyUsage.keyCertSign else KeyUsage.digitalSignature
         builder.addExtension(Extension.keyUsage, true, KeyUsage(usage))
-        val holder = builder.build(JcaContentSignerBuilder("SHA256withECDSA").build(signer.private))
+        val algorithm = if (signer.private.algorithm == "RSA") "SHA256withRSA" else "SHA256withECDSA"
+        val holder = builder.build(JcaContentSignerBuilder(algorithm).build(signer.private))
         return TestCertificate(JcaX509CertificateConverter().getCertificate(holder), keys)
     }
 }

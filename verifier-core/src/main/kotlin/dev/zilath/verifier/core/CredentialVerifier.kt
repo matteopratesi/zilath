@@ -52,7 +52,7 @@ sealed interface RawPresentation {
         val compactSerialization: String,
     ) : RawPresentation
 
-    /** Placeholder for the v1 mdoc-CBOR format: declared so the public API stays stable. */
+    /** An ISO/IEC 18013-5 DeviceResponse, base64url: `verifier-mdoc` verifies it. */
     data class MdocPresentation(
         val deviceResponseBase64Url: String,
     ) : RawPresentation
@@ -86,7 +86,9 @@ data class VerificationContext(
     val expectedVcts: Set<String> = emptySet(),
     /**
      * The claims this request asked for, from the DCQL Credential Query the presentation
-     * answers. Null means no requirement.
+     * answers. Null means no requirement for an SD-JWT VC. The mdoc verifier needs it: with null
+     * it rejects every presentation with [RejectionReason.INTERNAL_ERROR], since it hands over
+     * only what was requested. Its paths are then a namespace and an element.
      *
      * When present, a presentation that does not satisfy it is rejected with
      * [RejectionReason.QUERY_NOT_SATISFIED]: none of the combinations
@@ -96,8 +98,8 @@ data class VerificationContext(
      * it selects equals one of them in type and value (§6.3). Issuer plaintext satisfies it
      * as well as a disclosure does. [VerificationResult.Verified.claims] then carries only
      * the requested paths that are present — for a claim with `values`, only the selected
-     * elements that match, so a value outside them is never handed over — plus `iss` and
-     * `vct`, and never the issuer envelope.
+     * elements that match, so a value outside them is never handed over — plus, for an SD-JWT
+     * VC, `iss` and `vct`, and never the issuer envelope.
      *
      * Before the fourth internal review a presentation that disclosed nothing at all came
      * back Verified: OpenID4VP puts the duty on the wallet, but "verified" has to mean the
@@ -129,6 +131,9 @@ sealed interface VerificationResult {
      * `nbf`, `jti`, `sub`, `aud`, `cnf`, `status`, `_sd_alg`), every member of which is stable
      * per credential and would let a consumer link two verifications of the same person, and
      * never an issuer plaintext claim nobody asked for.
+     *
+     * For an mdoc, the requested elements the issuer signed, by namespace, and nothing else: no
+     * issuer, and nothing of the Mobile Security Object, neither the document type nor the dates.
      */
     data class Verified(
         val claims: DisclosedClaims,
@@ -139,7 +144,7 @@ sealed interface VerificationResult {
      * short human-readable hint for LOGS ONLY.
      *
      * Two rules for [detail], both deliberate: it is not meant for the person at the other
-     * end, and every phrase `SdJwtVcCredentialVerifier` writes is a fixed one, never a claim
+     * end, and every phrase the library's verifiers write is a fixed one, never a claim
      * value or any part of the presentation. Telling a holder which check failed turns the
      * verifier into an oracle for probing credentials, and the surrounding UI has no need
      * for it — the answer the flow owes its caller is yes or no.

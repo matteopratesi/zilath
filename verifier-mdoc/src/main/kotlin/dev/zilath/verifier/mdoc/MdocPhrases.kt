@@ -19,11 +19,14 @@ package dev.zilath.verifier.mdoc
 /**
  * Every `detail` this module writes into a rejection. Fixed phrases: a rejection's `detail`
  * reaches the log, and a phrase that quoted the presentation, or the text of an exception
- * about it, would put there something its sender wrote.
+ * about it, would put there something its sender wrote. The one `detail` that is not here is the
+ * reason a `TrustEvaluator` gives for not trusting an issuer.
  */
 internal object MdocPhrases {
     const val NOT_AN_MDOC = "not an mdoc presentation"
     const val NO_BINDING = "no mdoc request binding in the verification context"
+    const val NO_REQUEST = "no requested claims in the verification context"
+    const val NOT_AN_ELEMENT = "a requested claim does not name a namespace and an element"
     const val TOO_LONG = "presentation exceeds the size limit"
     const val NOT_BASE64URL = "the DeviceResponse is not base64url"
     const val NOT_CBOR = "the DeviceResponse is not CBOR"
@@ -35,6 +38,10 @@ internal object MdocPhrases {
     const val NO_DOCUMENT = "the DeviceResponse carries no document"
     const val NOT_ONE_PLAIN_DOCUMENT = "only a DeviceResponse with one plain document is supported"
     const val DOES_NOT_DECODE = "the DeviceResponse does not decode"
+    const val SIGNATURE_NOT_AS_ENCODED = "a signature has an encoding that is not accepted"
+    const val DEVICE_ELEMENTS_NOT_AS_ENCODED = "what the device signed has an encoding that is not accepted"
+    const val MSO_NOT_AS_ENCODED = "the Mobile Security Object has an encoding that is not accepted"
+    const val UNSUPPORTED_MSO_VERSION = "only Mobile Security Object version 1.0 is supported"
     const val NO_ISSUER_CHAIN = "the issuer signature carries no certificate chain"
     const val CHAIN_TWICE = "the issuer signature carries its certificate chain in both headers"
     const val ISSUER_CERTIFICATE_DOES_NOT_DECODE = "the issuer certificate does not decode"
@@ -42,5 +49,21 @@ internal object MdocPhrases {
     const val NO_DEVICE_SIGNATURE = "the document is not bound to a device key"
     const val DEVICE_MAC = "device authentication by MAC is not accepted"
     const val DEVICE_ALGORITHM = "device signature algorithm is not accepted"
-    const val NOT_COMPLETE = "mdoc verification is not complete yet"
+    const val NO_ISSUER_KEYS = "no trusted issuer keys"
+    const val OTHER_CERTIFICATE = "the certificate verified is not the one trust was asked for"
+    const val OTHER_KEY = "the signer's key is not one of the trusted issuer's"
+    const val ISSUER_SIGNATURE = "issuer signature does not verify"
+    const val ISSUER_CERTIFICATE = "the issuer's certificate chain is not one its signature can rest on"
+    const val NOT_YET_VALID = "credential is not yet valid"
+    const val EXPIRED = "credential is expired"
+    const val DEVICE_SIGNATURE = "device signature does not verify for this request"
+    const val TAMPERED = "an element does not match the digest the issuer signed"
+    const val INVALID_MSO = "the Mobile Security Object is not valid"
+    const val DOES_NOT_VERIFY = "the mdoc does not verify"
+    const val TYPE_NOT_AUTHORISED = "issuer is not authorised for this credential type"
+    const val OTHER_TYPE = "credential type is not the one requested"
+    const val HAS_STATUS = "credential has a status, which is not checked for an mdoc"
+    const val ELEMENT_NOT_AS_SIGNED = "a requested element has an encoding that is not accepted"
+    const val ELEMENT_NOT_SUPPORTED = "a requested element has a value of a type that is not supported"
+    const val NOT_WHAT_WAS_REQUESTED = "presentation does not disclose what was requested"
 }

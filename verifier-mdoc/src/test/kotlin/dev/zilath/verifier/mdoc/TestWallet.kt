@@ -18,12 +18,14 @@ package dev.zilath.verifier.mdoc
 
 import dev.zilath.verifier.core.MdocRequestBinding
 import kotlinx.coroutines.runBlocking
+import kotlinx.io.bytestring.ByteString
 import org.multipaz.asn1.ASN1Integer
 import org.multipaz.cbor.Bstr
 import org.multipaz.cbor.Cbor
 import org.multipaz.cbor.CborArray
 import org.multipaz.cbor.CborMap
 import org.multipaz.cbor.DataItem
+import org.multipaz.cbor.Simple
 import org.multipaz.cbor.Tagged
 import org.multipaz.cbor.Tstr
 import org.multipaz.cbor.buildCborArray
@@ -43,9 +45,6 @@ import org.multipaz.crypto.X509Cert
 import org.multipaz.crypto.X509CertChain
 import org.multipaz.crypto.X509KeyUsage
 import org.multipaz.crypto.buildX509Cert
-import org.multipaz.mdoc.devicesigned.buildDeviceNamespaces
-import org.multipaz.mdoc.issuersigned.IssuerNamespaces
-import org.multipaz.mdoc.issuersigned.buildIssuerNamespaces
 import org.multipaz.mdoc.mso.MobileSecurityObject
 import java.util.Base64
 import kotlin.time.Instant
@@ -70,7 +69,14 @@ internal class TestWallet(
     private val issuerKey = runBlocking { AsymmetricKey.anonymous(Crypto.createEcPrivateKey(issuerCurve)) }
 
     /** The issuer's certificate, self-signed, as AltID's Table 13 is. */
-    val issuerCertificate: X509Cert =
+    val issuerCertificate: X509Cert = certificate()
+
+    /** A self-signed certificate over the issuer's key, the one of [issuerCertificate] unless told otherwise. */
+    fun certificate(
+        keyUsage: Set<X509KeyUsage> = setOf(X509KeyUsage.DIGITAL_SIGNATURE),
+        validFrom: Instant = CERTIFICATE_FROM,
+        validUntil: Instant = CERTIFICATE_UNTIL,
+    ): X509Cert =
         runBlocking {
             val subject = X500Name.fromName("CN=Test PoA Issuer,O=Test,C=DK")
             buildX509Cert(
@@ -79,14 +85,20 @@ internal class TestWallet(
                 serialNumber = ASN1Integer(1L),
                 subject = subject,
                 issuer = subject,
-                validFrom = CERTIFICATE_FROM,
-                validUntil = CERTIFICATE_UNTIL,
+                validFrom = validFrom,
+                validUntil = validUntil,
             ) {
-                setKeyUsage(setOf(X509KeyUsage.DIGITAL_SIGNATURE))
+                setKeyUsage(keyUsage)
             }
         }
 
-    @Suppress("LongParameterList") // test factory: every parameter is an independent, defaulted axis
+    /**
+     * [items] are the encoded `IssuerSignedItem`s the issuer signs the digests of, by namespace;
+     * [sentItems] are those the wallet sends, none at all when the map is empty. [msoBytes] turns
+     * the Mobile Security Object into the bytes signed, so that a test can write what a decoded
+     * map cannot hold.
+     */
+    @Suppress("LongParameterList", "LongMethod") // test factory: every parameter is an independent, defaulted axis
     fun deviceResponse(
         binding: MdocRequestBinding,
         nonce: String,
@@ -96,25 +108,72 @@ internal class TestWallet(
         deviceCurve: EcCurve = EcCurve.P256,
         deviceAlgorithm: DataItem? = curveAlgorithm(deviceCurve),
         deviceAuth: DeviceAuthKind = DeviceAuthKind.SIGNATURE,
+        docType: String = binding.docType,
+        msoDocType: String = docType,
+        items: Map<String, List<ByteArray>> =
+            issuerItems(mapOf(binding.docType to mapOf("age_over_18" to Simple.TRUE))),
+        sentItems: Map<String, List<ByteArray>> = items,
+        deviceElements: Map<String, Map<String, DataItem>> = emptyMap(),
+        signedAt: Instant = SIGNED_AT,
+        validFrom: Instant = signedAt,
+        validUntil: Instant = VALID_UNTIL,
+        msoVersion: String = "1.0",
+        msoDeviceKey: Boolean = true,
+        status: DataItem? = null,
+        msoBytes: (CborMap) -> ByteArray = { Cbor.encode(it) },
+        msoTag: Long = Tagged.ENCODED_CBOR,
+        issuerProtectedHeaders: Map<CoseLabel, DataItem> = emptyMap(),
+        issuerUnprotectedHeaders: Map<CoseLabel, DataItem> = emptyMap(),
+        embedDevicePayload: Boolean = false,
     ): CborMap =
         runBlocking {
             val deviceKey = AsymmetricKey.anonymous(Crypto.createEcPrivateKey(deviceCurve))
-            val issuerNamespaces =
-                buildIssuerNamespaces {
-                    addNamespace(binding.docType) { addDataElement("age_over_18", true.toDataItem()) }
-                }
-            val mso = mso(binding.docType, issuerNamespaces, deviceKey)
+            val mso =
+                MobileSecurityObject(
+                    version = msoVersion,
+                    docType = msoDocType,
+                    signedAt = signedAt,
+                    validFrom = validFrom,
+                    validUntil = validUntil,
+                    expectedUpdate = null,
+                    digestAlgorithm = Algorithm.SHA256,
+                    valueDigests = valueDigests(items),
+                    deviceKey = if (msoDeviceKey) deviceKey.publicKey else null,
+                    deviceKeyAuthorizedNamespaces = deviceElements.keys.toList(),
+                ).toDataItem() as CborMap
+            val signedMso = if (status == null) mso else mso.with("status", status)
+            val x5chainHeader: Map<CoseLabel, DataItem> = mapOf(Cose.COSE_LABEL_X5CHAIN.toCoseLabel to x5chainValue)
+            val inProtected = x5chain == X5chainPlace.PROTECTED || x5chain == X5chainPlace.BOTH
+            val inUnprotected = x5chain == X5chainPlace.UNPROTECTED || x5chain == X5chainPlace.BOTH
+            val issuerAuth =
+                issuerAuth(
+                    Cbor.encode(Tagged(msoTag, Bstr(msoBytes(signedMso)))),
+                    issuerAlgorithm,
+                    issuerProtectedHeaders + if (inProtected) x5chainHeader else emptyMap(),
+                    issuerUnprotectedHeaders + if (inUnprotected) x5chainHeader else emptyMap(),
+                )
             val issuerSigned =
                 buildCborMap {
-                    put("nameSpaces", issuerNamespaces.toDataItem())
-                    put("issuerAuth", issuerAuth(mso, issuerAlgorithm, x5chain, x5chainValue))
+                    if (sentItems.isNotEmpty()) put("nameSpaces", nameSpaces(sentItems))
+                    put("issuerAuth", issuerAuth)
                 }
             val document =
                 buildCborMap {
-                    put("docType", binding.docType)
+                    put("docType", docType)
                     put("issuerSigned", issuerSigned)
                     if (deviceAuth != DeviceAuthKind.NONE) {
-                        put("deviceSigned", deviceSigned(binding, nonce, deviceKey, deviceAlgorithm, deviceAuth))
+                        val transcript = transcript(binding, nonce)
+                        val signed =
+                            deviceSigned(
+                                transcript,
+                                docType,
+                                deviceElements,
+                                deviceKey,
+                                deviceAlgorithm,
+                                deviceAuth,
+                                embedDevicePayload,
+                            )
+                        put("deviceSigned", signed)
                     }
                 }
             buildCborMap {
@@ -124,62 +183,74 @@ internal class TestWallet(
             } as CborMap
         }
 
-    private suspend fun mso(
-        docType: String,
-        issuerNamespaces: IssuerNamespaces,
-        deviceKey: AsymmetricKey,
-    ) = MobileSecurityObject(
-        version = "1.0",
-        docType = docType,
-        signedAt = SIGNED_AT,
-        validFrom = SIGNED_AT,
-        validUntil = VALID_UNTIL,
-        expectedUpdate = null,
-        digestAlgorithm = Algorithm.SHA256,
-        valueDigests = issuerNamespaces.getValueDigests(Algorithm.SHA256),
-        deviceKey = deviceKey.publicKey,
-    )
+    private suspend fun valueDigests(items: Map<String, List<ByteArray>>): Map<String, Map<Long, ByteString>> =
+        items.mapValues { (_, encoded) ->
+            encoded.associate { item ->
+                val tagged = Cbor.encode(Tagged(Tagged.ENCODED_CBOR, Bstr(item)))
+                Cbor.decode(item)["digestID"].asNumber to ByteString(Crypto.digest(Algorithm.SHA256, tagged))
+            }
+        }
 
-    private suspend fun issuerAuth(
-        mso: MobileSecurityObject,
-        algorithm: DataItem?,
-        x5chain: X5chainPlace,
-        x5chainValue: DataItem,
-    ): DataItem {
-        val x5chainHeader: Map<CoseLabel, DataItem> = mapOf(Cose.COSE_LABEL_X5CHAIN.toCoseLabel to x5chainValue)
-        val inProtected = x5chain == X5chainPlace.PROTECTED || x5chain == X5chainPlace.BOTH
-        val inUnprotected = x5chain == X5chainPlace.UNPROTECTED || x5chain == X5chainPlace.BOTH
-        val protectedX5chain = if (inProtected) x5chainHeader else emptyMap()
-        return Cose
-            .coseSign1Sign(
-                signingKey = issuerKey,
-                message = taggedCbor(mso.toDataItem()),
-                includeMessageInPayload = true,
-                protectedHeaders = algorithmHeader(algorithm) + protectedX5chain,
-                unprotectedHeaders = if (inUnprotected) x5chainHeader else emptyMap(),
-            ).withAlgorithmOnlyIfGiven(algorithm)
-            .toDataItem()
-    }
+    private fun nameSpaces(items: Map<String, List<ByteArray>>): DataItem =
+        buildCborMap {
+            for ((namespace, encoded) in items) {
+                val tagged = encoded.map<ByteArray, DataItem> { Tagged(Tagged.ENCODED_CBOR, Bstr(it)) }
+                put(namespace, CborArray(tagged.toMutableList(), false))
+            }
+        }
 
-    /** `deviceSigned`, signed over the `DeviceAuthentication` of this session, laid out as Multipaz lays it out. */
-    private suspend fun deviceSigned(
+    private fun transcript(
         binding: MdocRequestBinding,
         nonce: String,
+    ): DataItem {
+        val thumbprint = binding.responseEncryptionKeyThumbprint?.let { Base64.getUrlDecoder().decode(it) }
+        return sessionTranscript(binding.clientId, nonce, thumbprint, binding.responseUri)
+    }
+
+    private suspend fun issuerAuth(
+        payload: ByteArray,
+        algorithm: DataItem?,
+        protectedHeaders: Map<CoseLabel, DataItem>,
+        unprotectedHeaders: Map<CoseLabel, DataItem>,
+    ): DataItem =
+        Cose
+            .coseSign1Sign(
+                signingKey = issuerKey,
+                message = payload,
+                includeMessageInPayload = true,
+                protectedHeaders = algorithmHeader(algorithm) + protectedHeaders,
+                unprotectedHeaders = unprotectedHeaders,
+            ).withAlgorithmOnlyIfGiven(algorithm)
+            .toDataItem()
+
+    /** `deviceSigned`, signed over the `DeviceAuthentication` of this session, laid out as Multipaz lays it out. */
+    @Suppress("LongParameterList") // test factory
+    private suspend fun deviceSigned(
+        transcript: DataItem,
+        docType: String,
+        elements: Map<String, Map<String, DataItem>>,
         deviceKey: AsymmetricKey,
         algorithm: DataItem?,
         kind: DeviceAuthKind,
+        embedPayload: Boolean,
     ): DataItem {
-        val deviceNamespaces = Tagged(Tagged.ENCODED_CBOR, Bstr(Cbor.encode(buildDeviceNamespaces { }.toDataItem())))
+        val namespaces =
+            buildCborMap {
+                for ((namespace, values) in elements) {
+                    put(namespace, buildCborMap { for ((name, value) in values) put(name, value) })
+                }
+            }
+        val deviceNamespaces = Tagged(Tagged.ENCODED_CBOR, Bstr(Cbor.encode(namespaces)))
         val deviceAuthentication =
             buildCborArray {
                 add("DeviceAuthentication")
-                add(sessionTranscript(binding.clientId, nonce, null, binding.responseUri))
-                add(binding.docType)
+                add(transcript)
+                add(docType)
                 add(deviceNamespaces)
             }
         val signature =
             Cose
-                .coseSign1Sign(deviceKey, taggedCbor(deviceAuthentication), false, algorithmHeader(algorithm))
+                .coseSign1Sign(deviceKey, taggedCbor(deviceAuthentication), embedPayload, algorithmHeader(algorithm))
                 .withAlgorithmOnlyIfGiven(algorithm)
         val mac = CoseMac0(algorithmHeader(HMAC_SHA256.toDataItem()), emptyMap(), ByteArray(32), null)
         return buildCborMap {
@@ -246,3 +317,28 @@ internal fun CborMap.withDocument(change: (CborMap) -> CborMap): CborMap {
     val document = (items.getValue(Tstr("documents")) as CborArray).items.single() as CborMap
     return with("documents", CborArray(mutableListOf(change(document)), false))
 }
+
+/** A copy of this DeviceResponse with item [index] of the `issuerAuth` array replaced by [value]. */
+internal fun CborMap.withIssuerAuthItem(
+    index: Int,
+    value: DataItem,
+): CborMap =
+    withDocument { document ->
+        val issuerSigned = document.items.getValue(Tstr("issuerSigned")) as CborMap
+        val issuerAuth = issuerSigned.items.getValue(Tstr("issuerAuth")) as CborArray
+        val changed = CborArray(issuerAuth.items.toMutableList().also { it[index] = value }, false)
+        document.with("issuerSigned", issuerSigned.with("issuerAuth", changed))
+    }
+
+/** A copy of this DeviceResponse with item [index] of the `deviceSignature` array replaced by [value]. */
+internal fun CborMap.withDeviceSignatureItem(
+    index: Int,
+    value: DataItem,
+): CborMap =
+    withDocument { document ->
+        val deviceSigned = document.items.getValue(Tstr("deviceSigned")) as CborMap
+        val deviceAuth = deviceSigned.items.getValue(Tstr("deviceAuth")) as CborMap
+        val signature = deviceAuth.items.getValue(Tstr("deviceSignature")) as CborArray
+        val changed = CborArray(signature.items.toMutableList().also { it[index] = value }, false)
+        document.with("deviceSigned", deviceSigned.with("deviceAuth", deviceAuth.with("deviceSignature", changed)))
+    }

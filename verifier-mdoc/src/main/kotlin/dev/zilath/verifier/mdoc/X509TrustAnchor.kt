@@ -26,7 +26,11 @@ import java.security.cert.X509Certificate
  * itself (AltID guide, Appendix G, 11.2). [X509TrustEvaluator] trusts an issuer whose chain
  * contains this certificate, or leads to it by RFC 5280 path validation.
  *
- * The library ships no anchors: the list is the integrator's decision.
+ * The library ships no anchors: the list is the integrator's decision. A CA certificate on it
+ * trusts everyone that CA certifies, now and later, to issue the document types of the anchor:
+ * nothing here tells a document signer from a web server, so a signature by the certificate of a
+ * web site would do. Put a CA on the list only when all it certifies is document signers. For an
+ * issuer whose certificate comes from a public CA, the anchor is the certificate of the signer.
  */
 data class X509TrustAnchor(
     val certificate: X509Certificate,
