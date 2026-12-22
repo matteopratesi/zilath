@@ -16,10 +16,14 @@
  */
 package dev.zilath.verifier.mdoc
 
+import org.bouncycastle.asn1.DERNull
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x509.BasicConstraints
 import org.bouncycastle.asn1.x509.Extension
+import org.bouncycastle.asn1.x509.GeneralName
+import org.bouncycastle.asn1.x509.GeneralSubtree
 import org.bouncycastle.asn1.x509.KeyUsage
+import org.bouncycastle.asn1.x509.NameConstraints
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
@@ -53,7 +57,11 @@ internal object TestPki {
     /**
      * A certificate for [name] valid from [notBefore] to [notAfter], signed by [issuer] (or by
      * itself when null). [ca] marks it as a CA certificate able to sign others. [keys] lets two
-     * certificates share a key pair, as a CA renewed with the same key does.
+     * certificates share a key pair, as a CA renewed with the same key does. [subject] is the
+     * distinguished name, which [name] alone makes a common name. [pathLength] limits the CAs
+     * below a CA certificate. [permittedSubtree], a directory name, makes a critical
+     * NameConstraints extension that permits only that subtree; [malformedNameConstraints]
+     * puts one that is not a NameConstraints at all.
      */
     @Suppress("LongParameterList") // test factory: every parameter is an independent, defaulted axis
     fun certificate(
@@ -63,19 +71,29 @@ internal object TestPki {
         notBefore: Instant = Instant.parse("2026-01-01T00:00:00Z"),
         notAfter: Instant = Instant.parse("2030-01-01T00:00:00Z"),
         keys: KeyPair = keyPair(),
+        subject: String = "CN=$name",
+        pathLength: Int? = null,
+        permittedSubtree: String? = null,
+        malformedNameConstraints: Boolean = false,
     ): TestCertificate {
-        val subject = X500Name("CN=$name")
+        val subjectName = X500Name(subject)
         val signer = issuer?.keys ?: keys
         val builder =
             JcaX509v3CertificateBuilder(
-                issuer?.let { X500Name(it.certificate.subjectX500Principal.name) } ?: subject,
+                issuer?.let { X500Name.getInstance(it.certificate.subjectX500Principal.encoded) } ?: subjectName,
                 BigInteger.valueOf(serial++),
                 Date.from(notBefore),
                 Date.from(notAfter),
-                subject,
+                subjectName,
                 keys.public,
             )
-        builder.addExtension(Extension.basicConstraints, true, BasicConstraints(ca))
+        val constraints = if (ca && pathLength != null) BasicConstraints(pathLength) else BasicConstraints(ca)
+        builder.addExtension(Extension.basicConstraints, true, constraints)
+        if (permittedSubtree != null) {
+            val subtree = GeneralSubtree(GeneralName(GeneralName.directoryName, X500Name(permittedSubtree)))
+            builder.addExtension(Extension.nameConstraints, true, NameConstraints(arrayOf(subtree), null))
+        }
+        if (malformedNameConstraints) builder.addExtension(Extension.nameConstraints, false, DERNull.INSTANCE)
         val usage = if (ca) KeyUsage.keyCertSign else KeyUsage.digitalSignature
         builder.addExtension(Extension.keyUsage, true, KeyUsage(usage))
         val holder = builder.build(JcaContentSignerBuilder("SHA256withECDSA").build(signer.private))

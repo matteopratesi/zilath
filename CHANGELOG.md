@@ -46,7 +46,8 @@ that can silently let something through.
 - `verifier-mdoc`, a new module for ISO/IEC 18013-5 mdoc verification, with Multipaz 0.103.0
   as the one new dependency. So far it has the OpenID4VP session transcript;
   `X509TrustAnchor` and `X509TrustEvaluator`, issuer trust by path validation to a
-  configured list of certificates; and the checks of a DeviceResponse that come before
+  configured list of certificates, which holds a path to the path length and the name
+  constraints of the certificate it ends at; and the checks of a DeviceResponse that come before
   trust and signatures, in a verifier that is still internal and rejects every presentation
   once they pass. **Not released**: it verifies no presentation yet and is not part of any
   published version.
