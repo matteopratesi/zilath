@@ -162,8 +162,10 @@ internal class TransactionLifecycle(
         txId: TransactionId,
         pollToken: PollToken,
     ): FlowOutcome {
-        val now = clock.instant()
         val found = store.get(txId)?.takeIf(::isOurs) ?: return FlowOutcome.Unknown
+        // Read after the store has answered, which may take long: what it found in time is not
+        // handed out late.
+        val now = clock.instant()
         // Expiry is checked FIRST, here as on every other path, and redacts the entry
         // whoever asks. It used to come after the recorded outcome, which was returned as it
         // stood: the redaction was left to the store, so a store keeping entries past the
@@ -307,7 +309,9 @@ internal class TransactionLifecycle(
                     else -> current.copy(state = state, outcome = outcome, responseCodeHash = code?.let(::secretHashOf))
                 }
             }
-        val afterwards = clock.instant()
+        // Never before the first reading: if the clock was set back in between, what the update
+        // took for expired is expired here too.
+        val afterwards = maxOf(now, clock.instant())
         return when {
             (previous ?: before).isExpired(afterwards) -> {
                 store.redactIfExpired(txId, afterwards)

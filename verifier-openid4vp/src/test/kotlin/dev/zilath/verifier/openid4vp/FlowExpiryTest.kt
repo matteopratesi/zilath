@@ -322,6 +322,56 @@ class FlowExpiryTest : FlowTestSupport() {
         inMemory.close()
     }
 
+    @ParameterizedTest
+    @EnumSource(FlowMode::class)
+    fun `a clock set back while the outcome is recorded does not revive the transaction`(mode: FlowMode) {
+        // The update found the transaction expired and wrote its redaction; an earlier second
+        // reading would then hand out the claims, and a response code that no store has.
+        val past = config.transactionTimeToLive.plusSeconds(1)
+        val retaining = RetainingTransactionStore()
+        var verified = false
+        val setBack =
+            object : TransactionStore by retaining {
+                override fun compareAndUpdate(
+                    id: TransactionId,
+                    update: (Transaction) -> Transaction,
+                ): Transaction? =
+                    retaining.compareAndUpdate(id, update).also {
+                        if (verified) clock.advance(past.negated())
+                    }
+            }
+        val ending =
+            endingWith {
+                clock.advance(past)
+                verified = true
+            }
+        val setBackFlow = OpenId4VpVerificationFlow(config, ending, setBack, clock)
+        val started = setBackFlow.start(PresentationRequest.forTestPid("urn:zilath:test:entitlement"), mode)
+
+        val handled = setBackFlow.handleWalletResponse(started.id, walletBody(started, source = setBackFlow))
+
+        assertThat(handled).isEqualTo(HandledResponse(FlowOutcome.Expired))
+    }
+
+    @Test
+    fun `an outcome a slow store returns after the time to live is not handed out`() {
+        val retaining = RetainingTransactionStore()
+        var slow = false
+        val slowStore =
+            object : TransactionStore by retaining {
+                override fun get(id: TransactionId): Transaction? =
+                    retaining.get(id).also { if (slow) clock.advance(config.transactionTimeToLive.plusSeconds(1)) }
+            }
+        val slowFlow = OpenId4VpVerificationFlow(config, SdJwtVcCredentialVerifier(), slowStore, clock)
+        val started = slowFlow.start(PresentationRequest.forTestPid("urn:zilath:test:entitlement"))
+        val handled = slowFlow.handleWalletResponse(started.id, walletBody(started, source = slowFlow))
+        assertThat(handled.outcome).isInstanceOf(FlowOutcome.Verified::class.java)
+
+        slow = true
+        assertThat(slowFlow.awaitOutcome(started.id, started.pollToken)).isEqualTo(FlowOutcome.Expired)
+        assertThat(retaining.get(started.id)?.outcome).isEqualTo(FlowOutcome.Expired)
+    }
+
     /** The real verifier, with [then] happening just before it returns. */
     private fun endingWith(then: () -> Unit) =
         object : CredentialVerifier {

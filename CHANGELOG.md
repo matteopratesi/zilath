@@ -46,10 +46,13 @@ that can silently let something through.
 - **A verification that ends after its transaction has expired is answered `Expired` even when
   the store has already removed the transaction.** `handleWalletResponse` answers so when the
   expired entry is still there; with a shared store that removes entries at their expiry and a
-  slow status list or trust evaluator, it returned `Verified` with the claims. Whoever polls
-  `awaitOutcome` read `Unknown` all along, and the starter's endpoint answers the wallet with a
-  status and no claims, so what this reached is an application that reads the outcome from the
-  value `handleWalletResponse` returns.
+  slow status list or trust evaluator, it returned `Verified` with the claims. `awaitOutcome`
+  never read them, and the starter's endpoint answers the wallet with a status and no claims, so
+  what this reached is an application that reads the outcome from the value
+  `handleWalletResponse` returns.
+- **An outcome that a slow store returns after the expiry is answered `Expired`.** `awaitOutcome`
+  read the clock before the store: a read that began in time and ended late handed out the claims
+  of a transaction expired in the meantime.
 - **An outcome recorded as the transaction expires is redacted at once.** If the in-memory
   store's sweep ran between the flow's reading of the clock and its write, the outcome stayed in
   an entry already swept, claims included, until the entry was removed: up to a minute and a half
