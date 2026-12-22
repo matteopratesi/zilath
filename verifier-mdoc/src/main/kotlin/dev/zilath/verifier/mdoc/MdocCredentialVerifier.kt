@@ -33,7 +33,7 @@ import java.util.Base64
  * 1. the context carries an [VerificationContext.mdocBinding], without which a response cannot
  *    be tied to its request;
  * 2. the presentation is within [VerificationContext.presentationLimits], before it is decoded;
- * 3. it is base64url, and CBOR;
+ * 3. it is base64url, of at most [maxDeviceResponseBytes] bytes, and CBOR;
  * 4. it is a DeviceResponse version "1.0" with status 0 and one document ([MdocEngine.read]);
  * 5. the issuer signature and the device signature use ES256, ES384 or ES512, each on the curve
  *    its hash goes with ([isAcceptedAlgorithm]); a document with no device signature, or with a
@@ -41,10 +41,22 @@ import java.util.Base64
  *
  * Every rejection's `detail` is one of the fixed [MdocPhrases]. An exception the engine throws
  * on a defect it does not look for is a rejection too; an `Error` is not caught.
+ *
+ * @param maxDeviceResponseBytes the largest DeviceResponse decoded, in bytes, on top of the
+ *   context's limit on the text: decoding CBOR takes far more memory than the bytes it reads,
+ *   since every one of them can open a map or an array of its own. The default,
+ *   [DEFAULT_MAX_DEVICE_RESPONSE_BYTES], is many times a response that carries a few elements;
+ *   one that carries a portrait may need more.
+ * @throws IllegalArgumentException if [maxDeviceResponseBytes] is not positive.
  */
 internal class MdocCredentialVerifier(
     private val engine: MdocEngine = MultipazMdocEngine(),
+    private val maxDeviceResponseBytes: Int = DEFAULT_MAX_DEVICE_RESPONSE_BYTES,
 ) : CredentialVerifier {
+    init {
+        require(maxDeviceResponseBytes > 0) { "maxDeviceResponseBytes must be positive" }
+    }
+
     override fun verify(
         presentation: RawPresentation,
         ctx: VerificationContext,
@@ -65,7 +77,9 @@ internal class MdocCredentialVerifier(
     ): VerificationResult {
         if (ctx.mdocBinding == null) reject(RejectionReason.INTERNAL_ERROR, MdocPhrases.NO_BINDING)
         if (encoded.length > ctx.presentationLimits.maxLength) reject(RejectionReason.MALFORMED, MdocPhrases.TOO_LONG)
-        val document = read(decodeBase64Url(encoded))
+        val deviceResponse = decodeBase64Url(encoded)
+        if (deviceResponse.size > maxDeviceResponseBytes) reject(RejectionReason.MALFORMED, MdocPhrases.TOO_LONG)
+        val document = read(deviceResponse)
         checkAlgorithms(document)
         // Trust, the signatures and the elements come next; until they are written, nothing is accepted.
         reject(RejectionReason.UNSUPPORTED_FORMAT, MdocPhrases.NOT_COMPLETE)
@@ -102,14 +116,17 @@ internal class MdocCredentialVerifier(
         }
     }
 
-    private companion object {
+    companion object {
+        /** 64 KiB: the largest DeviceResponse decoded unless the constructor says otherwise. */
+        const val DEFAULT_MAX_DEVICE_RESPONSE_BYTES: Int = 64 * 1024
+
         /**
          * ECDSA as COSE identifies it (RFC 9053 §2.1, Table 1), each with the curve RFC 9053 suggests
          * for its hash, which is required here: ES256 on P-256, ES384 on P-384, ES512 on P-521.
          */
-        val ACCEPTED_ALGORITHMS = mapOf(-7 to Curve.P_256, -35 to Curve.P_384, -36 to Curve.P_521)
+        private val ACCEPTED_ALGORITHMS = mapOf(-7 to Curve.P_256, -35 to Curve.P_384, -36 to Curve.P_521)
 
-        fun isAcceptedAlgorithm(
+        private fun isAcceptedAlgorithm(
             algorithm: Int?,
             curve: Curve?,
         ): Boolean = curve != null && ACCEPTED_ALGORITHMS[algorithm] == curve

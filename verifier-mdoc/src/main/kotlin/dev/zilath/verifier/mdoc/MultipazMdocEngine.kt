@@ -44,6 +44,11 @@ import org.multipaz.mdoc.response.MdocDocument
  * nothing before the items are there. The structure of the DeviceResponse is checked here,
  * on the decoded item, before Multipaz parses the document: Multipaz would parse every
  * kind of document the response carries, and accept a version other than "1.0".
+ *
+ * Multipaz logs through its own `Logger`, which on the JVM prints to standard output unless
+ * the application sets `Logger.logPrinter`. Parsing a document whose MSO has a malformed
+ * `status` logs a warning, before any signature is checked; with the `MULTIPAZ_DEBUG`
+ * environment variable set, the malformed item itself is logged as well.
  */
 internal class MultipazMdocEngine : MdocEngine {
     override fun read(deviceResponse: ByteArray): UnverifiedDocument {

@@ -141,6 +141,31 @@ class MdocCredentialVerifierTest {
     }
 
     @Test
+    fun `the byte limit is checked before the response is decoded, and its edge is accepted`() {
+        val bytes = Cbor.encode(valid())
+        val encoded = valid().base64Url()
+        assertRejected(
+            verify(encoded, verifier = MdocCredentialVerifier(maxDeviceResponseBytes = bytes.size - 1)),
+            RejectionReason.MALFORMED,
+            MdocPhrases.TOO_LONG,
+        )
+        val atTheEdge = MdocCredentialVerifier(maxDeviceResponseBytes = bytes.size)
+        assertPassesTheChecksSoFar(verify(encoded, verifier = atTheEdge))
+        val engine = CountingEngine()
+        val tooMany = ByteArray(MdocCredentialVerifier.DEFAULT_MAX_DEVICE_RESPONSE_BYTES + 1)
+        // Within the context's limit on the text, which is 1 MiB.
+        val text = Base64.getUrlEncoder().withoutPadding().encodeToString(tooMany)
+        assertRejected(
+            verify(text, verifier = MdocCredentialVerifier(engine)),
+            RejectionReason.MALFORMED,
+            MdocPhrases.TOO_LONG,
+        )
+        assertThat(engine.calls).isZero()
+        assertThatThrownBy { MdocCredentialVerifier(maxDeviceResponseBytes = 0) }
+            .isInstanceOf(IllegalArgumentException::class.java)
+    }
+
+    @Test
     fun `text that is not base64url is malformed`() {
         val bytes = Cbor.encode(valid())
         for (encoded in listOf(Base64.getEncoder().encodeToString(bytes), "ab cd", "abc!")) {
@@ -162,9 +187,13 @@ class MdocCredentialVerifierTest {
         val deep = ByteArray(101) { 0x81.toByte() } + 0x00
         val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(deep)
         assertRejected(verify(encoded), RejectionReason.MALFORMED, MdocPhrases.NOT_CBOR)
+        // Past the default byte limit, which would refuse it before the depth guard is reached.
         val muchDeeper = ByteArray(100_000) { 0x81.toByte() } + 0x00
         assertRejected(
-            verify(Base64.getUrlEncoder().withoutPadding().encodeToString(muchDeeper)),
+            verify(
+                Base64.getUrlEncoder().withoutPadding().encodeToString(muchDeeper),
+                verifier = MdocCredentialVerifier(maxDeviceResponseBytes = muchDeeper.size),
+            ),
             RejectionReason.MALFORMED,
             MdocPhrases.NOT_CBOR,
         )
