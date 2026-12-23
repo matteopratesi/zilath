@@ -38,8 +38,10 @@ import java.time.Duration
  *    `authority_hints` up to the configured anchor, via the injectable [FederationFetcher].
  *    At each level the anchor is asked first when it is listed, then the superior the
  *    `trust_chain` names, then the others in their order: one that does not answer, does not
- *    know the entity or leads nowhere gives way to the next. The anchor's own configuration is
- *    verified with the configured keys before its fetch endpoint is used.
+ *    know the entity or leads nowhere gives way to the next. A chain is validated as soon as it
+ *    reaches the anchor, and the superiors through which it does not validate give way too. The
+ *    first that does decides. The anchor's own configuration is verified with the configured keys
+ *    before its fetch endpoint is used.
  *
  *    So a `trust_chain` is not taken as it is. The header is signed by the issuer at issuance
  *    and never changes, and taking it kept an issuer trusted until its statements expired,
@@ -48,7 +50,7 @@ import java.time.Duration
  *    superior no longer serves is a revocation, by that superior: another one the issuer lists,
  *    and the anchor vouches for, may still vouch for it.
  * 3. With `offlineFallback`, a `trust_chain`, and a federation that could not be reached — no
- *    path led to the anchor and one of the entities asked did not answer — the chain is
+ *    path made a valid chain and one of the entities asked did not answer — the chain is
  *    refreshed along its own path. Each superior on it, from the anchor down, is asked for its
  *    statement about the entity below it, and the leaf last for its configuration. Only a
  *    document that cannot be fetched at all is replaced by the copy the chain carries; an expired
@@ -56,8 +58,8 @@ import java.time.Duration
  *    statement", which only a [FederationDocumentNotFoundException] says: another status counts
  *    as no answer. A withdrawn statement is missed only while the superior that withdrew it
  *    cannot be reached.
- * 4. The chain is validated, whichever way it came together. One that reaches the anchor and does
- *    not validate is untrusted: nothing else is tried.
+ * 4. The refreshed chain is validated by the same rules, and one that does not validate is
+ *    untrusted: nothing else is tried.
  *
  * An evaluation makes up to 12 fetches — more only when `maxChainLength` is above 6, up to one
  * walk of that length — never two of the same URL, and starts none once `maxEvaluationTime` is
@@ -155,8 +157,7 @@ class FederationTrustEvaluator internal constructor(
             // credential, and the leaf must be the entity that issued it.
             val issuer = issuerChain.issuer ?: trustFail("credential has no iss claim")
             val provided = issuerChain.trustChain.ifEmpty { null }?.let { providedChainOf(it, issuer, rules) }
-            val chain = resolve(issuer, provided)
-            validateChain(chain.statements.map { it.serialized }, issuer, rules).also { learnFrom(chain) }
+            resolve(issuer, provided).also(::learnFrom).decision
         }.getOrElse { failure ->
             when (failure) {
                 is TrustFailure -> TrustDecision.Untrusted(failure.message)
@@ -169,7 +170,7 @@ class FederationTrustEvaluator internal constructor(
     private fun resolve(
         issuer: String,
         provided: ProvidedChain?,
-    ): ResolvedChain {
+    ): ValidatedChain {
         val documents = FederationDocuments(fetcher, rules, nanoTime)
         return runCatching { resolveChain(documents, issuer, rules, provided?.superiors.orEmpty()) }
             .getOrElse { failure ->
@@ -180,10 +181,10 @@ class FederationTrustEvaluator internal constructor(
     }
 
     /**
-     * What a [chain] that has validated is good for beyond this decision. Not before: until then
+     * What a [chain] that has validated is good for beyond this decision. Until it has,
      * its documents and the hosts it names are whatever the sender of a credential chose.
      */
-    private fun learnFrom(chain: ResolvedChain) {
+    private fun learnFrom(chain: ValidatedChain) {
         if (offlineFallback && chain.isLeafFetched) leaves.remember(chain.leaf)
         if (chain.unanswered.isNotEmpty()) fallbackLog.warn(chain.unanswered)
         tellFetcher(

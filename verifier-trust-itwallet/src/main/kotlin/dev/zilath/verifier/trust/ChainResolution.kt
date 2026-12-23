@@ -16,11 +16,13 @@
  */
 package dev.zilath.verifier.trust
 
+import dev.zilath.verifier.core.TrustDecision
 import java.time.Instant
 
 /*
  * Resolution: which documents make up an issuer's chain, from the federation or, where it
- * does not answer, from what the evaluator already has. [validateChain] decides on the result.
+ * does not answer, from what the evaluator already has. [validateChain] decides on each chain
+ * that comes together, and one it refuses is not a result.
  */
 
 /**
@@ -32,11 +34,15 @@ internal class Link(
     val fetchEndpoint: String?,
 )
 
-/** A chain not yet validated: the leaf's configuration, and the statements above it up to the anchor's. */
-internal class ResolvedChain(
+/**
+ * A chain that has validated: the [leaf]'s configuration, the [links] above it up to the anchor's,
+ * and the [decision] they make. Only [validated] builds one.
+ */
+internal class ValidatedChain(
     val leaf: EntityStatement,
     val isLeafFetched: Boolean,
     val links: List<Link>,
+    val decision: TrustDecision.Trusted,
 ) {
     val statements: List<EntityStatement> get() = listOf(leaf) + links.map { it.statement }
 
@@ -53,18 +59,33 @@ internal class ResolvedChain(
                 links.dropLast(1).flatMap { listOfNotNull(it.statement.issuer, it.fetchEndpoint) }
 }
 
+/** The chain [leaf] and [links] make for [issuer], once [validateChain] accepts it; fails as that does. */
+private fun validated(
+    leaf: EntityStatement,
+    isLeafFetched: Boolean,
+    links: List<Link>,
+    issuer: String,
+    rules: ChainRules,
+): ValidatedChain {
+    val statements = listOf(leaf) + links.map { it.statement }
+    val decision = validateChain(statements.map { it.serialized }, issuer, rules)
+    return ValidatedChain(leaf, isLeafFetched, links, decision)
+}
+
 /**
  * Walks from [issuer]'s entity configuration up the `authority_hints` to the configured
- * anchor, collecting the subordinate statements on the way.
+ * anchor, collecting the subordinate statements on the way, and validates the chain they make.
  *
  * At each level the superiors are tried one after the other: the anchor when it is listed,
  * then the one [preferredSuperiors] names for that level when it is, then the others as they are
- * listed. One that cannot be asked, that has no statement about the entity, or from which no
- * path leads to the anchor gives way to the next. A provided `trust_chain` passes its own path
+ * listed. One that cannot be asked, that has no statement about the entity, from which no path
+ * leads to the anchor, or through which the chain does not validate gives way to the next: an
+ * issuer under two superiors that has changed its federation key is attested the new one by
+ * one of them before the other. A provided `trust_chain` passes its own path
  * here, so refreshing it asks first for the superiors the issuer chose; the fresh documents still
  * decide, and a superior the entity no longer lists is not asked.
  *
- * When no path reaches the anchor the failure is [FederationUnreachable] if any superior could
+ * When no path makes a valid chain the failure is [FederationUnreachable] if any superior could
  * not be asked, since the path might have been there, and otherwise that of the first one tried.
  */
 internal fun resolveChain(
@@ -72,31 +93,37 @@ internal fun resolveChain(
     issuer: String,
     rules: ChainRules,
     preferredSuperiors: List<String> = emptyList(),
-): ResolvedChain {
+): ValidatedChain {
     val leaf = documents.configurationOf(issuer)
-    val links = Climb(documents, rules, preferredSuperiors).above(leaf, path = listOf(issuer))
-    return ResolvedChain(leaf, isLeafFetched = true, links)
+    return Climb(documents, rules, leaf, preferredSuperiors).above(leaf, path = listOf(issuer), links = emptyList())
 }
 
 private class Climb(
     private val documents: FederationDocuments,
     private val rules: ChainRules,
+    private val leaf: EntityStatement,
     private val preferredSuperiors: List<String>,
 ) {
     private val anchorId = rules.anchor.entityId
 
-    /** The links from the entity of [configuration], the last of [path], up to the anchor. */
+    /**
+     * The chain that goes from the entity of [configuration], the last of [path], up to the anchor,
+     * on top of the [links] that lead to that entity from the leaf.
+     */
     fun above(
         configuration: EntityStatement,
         path: List<String>,
-    ): List<Link> {
-        if (configuration.issuer == anchorId) return emptyList()
+        links: List<Link>,
+    ): ValidatedChain {
+        if (configuration.issuer == anchorId) {
+            return validated(leaf, isLeafFetched = true, links, issuer = path.first(), rules)
+        }
         if (path.size >= rules.maxChainLength) {
             trustFail("trust chain longer than ${rules.maxChainLength} before reaching the anchor")
         }
         var deadEnd: TrustFailure? = null
         for (superior in superiorsToAsk(configuration, path)) {
-            runCatching { through(superior, configuration.subject, path) }
+            runCatching { through(superior, configuration.subject, path, links) }
                 .onSuccess { return it }
                 .onFailure { deadEnd = whichToReport(deadEnd, it) }
         }
@@ -107,9 +134,10 @@ private class Climb(
         superior: String,
         subject: String,
         path: List<String>,
-    ): List<Link> {
+        links: List<Link>,
+    ): ValidatedChain {
         val configuration = documents.superiorConfiguration(superior, rules)
-        return listOf(documents.linkFrom(configuration, subject)) + above(configuration, path + superior)
+        return above(configuration, path + superior, links + documents.linkFrom(configuration, subject))
     }
 
     /** One of two dead ends, or none: a [latest] failure that no other superior makes good for is thrown. */
@@ -143,7 +171,8 @@ private class Climb(
  * federation unreachable: each superior is asked again for its statement about the entity below
  * it, and one that does not answer is answered for by the copy the chain carries. Any answer
  * that comes back is final: a superior that has withdrawn the entity below it is heard, whatever
- * else could not be reached. What was fetched already is not fetched again.
+ * else could not be reached. What was fetched already is not fetched again. The chain this makes
+ * is validated like any other, and there is no other to try.
  *
  * Falling back on the chain as a whole whenever any fetch failed let a withdrawn leaf switch
  * its own revocation off: its well-known URL is its own to make time out, and a fresh
@@ -163,7 +192,7 @@ internal fun refreshAlongProvidedPath(
     provided: ProvidedChain,
     rules: ChainRules,
     remembered: EntityStatement?,
-): ResolvedChain {
+): ValidatedChain {
     val fromTheAnchorDown =
         provided.subordinates.reversed().map { carried ->
             unlessSilent {
@@ -171,10 +200,12 @@ internal fun refreshAlongProvidedPath(
             } ?: Link(carried, fetchEndpoint = null)
         }
     val fetchedLeaf = unlessSilent { documents.configurationOf(provided.leaf.subject) }
-    return ResolvedChain(
+    return validated(
         leaf = fetchedLeaf ?: standInFor(provided, remembered, rules.clock.instant()),
         isLeafFetched = fetchedLeaf != null,
         links = fromTheAnchorDown.reversed(),
+        issuer = provided.leaf.subject,
+        rules = rules,
     )
 }
 

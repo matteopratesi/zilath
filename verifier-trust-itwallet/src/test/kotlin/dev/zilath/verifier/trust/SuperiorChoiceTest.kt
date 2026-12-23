@@ -17,6 +17,7 @@
 package dev.zilath.verifier.trust
 
 import com.nimbusds.jose.jwk.Curve
+import com.nimbusds.jose.jwk.ECKey
 import com.nimbusds.jose.jwk.gen.ECKeyGenerator
 import dev.zilath.verifier.core.TestVectors
 import dev.zilath.verifier.trust.FederationFixtures.ANCHOR_ID
@@ -130,16 +131,63 @@ class SuperiorChoiceTest {
         assertThat(federation.fetched).doesNotHaveDuplicates()
     }
 
+    /** What the anchor says of the leaf, attesting [key]. */
+    private fun anchorAboutLeaf(
+        key: ECKey = leafFederationKey,
+        expiresInSeconds: Long = HOUR,
+    ) = signedStatement(anchorKey, ANCHOR_ID, LEAF_ID, expiresInSeconds = expiresInSeconds) {
+        claim("jwks", jwksClaim(key))
+    }
+
     @Test
-    fun `a chain that reaches the anchor and does not validate is final`() {
-        leafLists(ANCHOR_ID, INTERMEDIATE_ID)
-        val expired =
-            signedStatement(anchorKey, ANCHOR_ID, LEAF_ID, expiresInSeconds = -120) {
-                claim("jwks", jwksClaim(leafFederationKey))
+    fun `a superior through which the chain does not validate gives way to the next`() {
+        // The leaf has changed its federation key. The intermediate attests the new one; the
+        // anchor, which is asked first, still says what it said before, or has let it expire.
+        val newKey = ECKeyGenerator(Curve.P_256).keyID("leaf-fed-new").generate()
+        val leaf =
+            signedStatement(newKey, LEAF_ID, LEAF_ID) {
+                claim("jwks", jwksClaim(newKey))
+                claim("authority_hints", listOf(INTERMEDIATE_ID, ANCHOR_ID))
+                claim("metadata", mapOf("openid_credential_issuer" to FederationFixtures.credentialIssuerSection()))
             }
-        federation.vouches(ANCHOR_ID, LEAF_ID, expired)
-        assertThat(untrustedReason(decide())).contains("expired")
-        assertThat(federation.fetched).doesNotContain(configurationUrl(INTERMEDIATE_ID))
+        val aboutLeaf =
+            signedStatement(intermediateKey, INTERMEDIATE_ID, LEAF_ID) { claim("jwks", jwksClaim(newKey)) }
+        federation.publishes(LEAF_ID, leaf).vouches(INTERMEDIATE_ID, LEAF_ID, aboutLeaf)
+        val card = listOf(leaf, aboutLeaf, intermediatedChain()[2])
+        for (behind in listOf(anchorAboutLeaf(), anchorAboutLeaf(newKey, expiresInSeconds = -120))) {
+            federation.vouches(ANCHOR_ID, LEAF_ID, behind)
+            for (offlineFallback in listOf(false, true)) {
+                for (trustChain in listOf(emptyList(), card)) {
+                    assertThat(trustedKeyIds(decide(trustChain, offlineFallback))).containsExactly(issuerKid)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `an issuer no superior makes a valid chain for is refused for what the first of them said`() {
+        leafLists(INTERMEDIATE_ID, ANCHOR_ID)
+        federation.vouches(ANCHOR_ID, LEAF_ID, anchorAboutLeaf(expiresInSeconds = -120))
+        federation.withdraws(INTERMEDIATE_ID, LEAF_ID)
+        for (offlineFallback in listOf(false, true)) {
+            assertThat(untrustedReason(decide(intermediatedChain(), offlineFallback))).contains("expired")
+        }
+        assertThat(federation.fetched).contains(statementUrl(INTERMEDIATE_ID, LEAF_ID))
+    }
+
+    @Test
+    fun `with offline fallback a path that does not validate leaves the decision to the superiors that answer`() {
+        // The anchor's direct statement has expired and the intermediate is down: the card's own
+        // path is refreshed, on which the anchor vouches for the intermediate.
+        leafLists(ANCHOR_ID, INTERMEDIATE_ID)
+        federation.vouches(ANCHOR_ID, LEAF_ID, anchorAboutLeaf(expiresInSeconds = -120)).goesSilent(INTERMEDIATE_ID)
+        assertThat(trustedKeyIds(decide(intermediatedChain(), offlineFallback = true))).containsExactly(issuerKid)
+        // Until it no longer does.
+        federation.withdraws(ANCHOR_ID, INTERMEDIATE_ID)
+        assertThat(untrustedReason(decide(intermediatedChain(), offlineFallback = true)))
+            .contains("does not publish a subordinate statement")
+        // And a card whose path is the one that does not validate is not revived by its copy.
+        assertThat(untrustedReason(decide(offlineChain(), offlineFallback = true))).contains("expired")
     }
 
     @Test
@@ -233,5 +281,6 @@ class SuperiorChoiceTest {
         const val FORMER = "https://former.example"
         const val OTHER_ANCHOR = "https://other-ta.example"
         const val SHARED = "https://shared.example"
+        const val HOUR = 3_600L
     }
 }
