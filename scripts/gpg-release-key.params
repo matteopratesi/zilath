@@ -8,8 +8,8 @@
 # RSA 4096 rather than Ed25519: what matters for a release signature is that it verifies
 # in whatever tool meets the artifact, years from now. RSA is boring and universal.
 # Sign-only, no encryption subkey — this key has one job.
-# Three years: signatures made while the key is valid stay valid afterwards, and an expired
-# key fails the bundle BEFORE an upload, which is the right moment to find out.
+# Three years: signatures made while the key is valid stay valid afterwards. Nothing in the
+# build or in verify-bundle.sh notices an expired key: check its date before a release.
 #
 # Change Name-Real and Name-Email before running. They go on a public keyserver and stay
 # there; the values below are the project author's.

@@ -61,6 +61,13 @@ Integration: AltID", version 1.0.2.
   the extended key usages of a TLS server and client, and none of a document signer. So the
   library cannot ask a signer for an extended key usage, and pinning the certificate is the way
   to trust AltID alone.
+- **The attestations are dated at midnight.** The response the tests replay, received on
+  2026-12-18, is signed, and valid, from 00:00 of that day, for 30 days. The guide (2.2.2) says
+  an attestation expires after 30 days or on the holder's birthday, whichever comes first, with
+  the issuance date always set 30 days before: so `signed` can lie days before the attestation
+  was made. The verifier refuses a document whose `signed` date is outside the validity of its
+  signer's certificate (`INVALID_ISSUER_SIGNATURE`), so one dated before a new certificate's
+  `notBefore` would be refused. None has been observed.
 - **The request does not say which formats the verifier takes.** OpenID4VP 1.0 has a verifier send
   `vp_formats_supported` in `client_metadata` when the wallet cannot know it otherwise. The
   example request of Annex A sends no `client_metadata`, and neither does `AgeVerificationFlow`:
@@ -77,7 +84,7 @@ Integration: AltID", version 1.0.2.
    [docs/conformance/2026-08-27](conformance/2026-08-27/README.md)), up from 33 passed.
 2. **RP federation onboarding**: the RP now publishes its entity configuration
    at `/.well-known/openid-federation` (`federation_entity` + `openid_credential_verifier`
-   metadata, attested `request_uris`/`response_uris`, protocol JWKS by value) and the JAR
+   metadata, attested `request_uris`/`response_uris` (as bases, see 7), protocol JWKS by value) and the JAR
    carries the RP `trust_chain` header when the federation provides one. It also publishes
    the trust marks it was issued (`RpFederationConfig.trustMarks`, as `trust_marks`, OpenID
    Federation 1.0 §3.1.2), which IT-Wallet 1.4.6 onboarding asks of a relying party; each
@@ -119,3 +126,17 @@ Integration: AltID", version 1.0.2.
    specification requires them, but our own vectors omit them and there is no evidence yet
    about the production IT-Wallet issuer — and rejecting a genuine credential is, on this
    project, as costly as accepting a forged one. Revisit with a real credential in hand.
+7. **Attested URIs are bases.** The entity configuration lists `request_uris`,
+   `response_uris` and `redirect_uris` as the configured bases, while the URIs sent append the
+   transaction id (`<base>/<id>`, and `?response_code=` on the redirect). IT-Wallet 1.4.6
+   (WP_094a) has a same-device `redirect_uri` be one the trust chain attests; whether a wallet
+   compares these lists exactly or by prefix has not been observed. One that compares exactly
+   would refuse a relying party with an `openid_federation:` client id.
+8. **Historical keys are not read.** A credential, or a status list token, verifies only with a
+   key in the issuer's current resolved `openid_credential_issuer.jwks`. Once an issuer drops
+   a key from it, every card signed under that key is refused.
+9. **Two shapes RFC 9901 allows are refused as `DISCLOSURE_TAMPERED`**, because of
+   `eudi-lib-jvm-sdjwt-kt` 0.13.1: two disclosed array elements with the same primitive value,
+   when the value's text is itself canonical unpadded base64url (`"UA"`, `true` or `100`, not
+   `"IT"`); and a disclosed element of an array that sits directly inside a plaintext array. No
+   IT-Wallet credential is known to have either shape.

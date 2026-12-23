@@ -62,6 +62,8 @@ Boot application — it brings `verifier-openid4vp` and `verifier-core` with it 
 `verifier-trust-itwallet` beside it for OpenID Federation trust (`FederationTrustEvaluator`,
 `HttpFederationFetcher`), which the starter does not bring; or `verifier-core` alone to
 verify credentials with no framework, and no network I/O beyond the fetcher you give it.
+With the core alone, freshness and single use are yours: mint a random nonce for each request,
+accept it once, and pass `expectedVcts` and `requestedClaims`; or use a flow.
 [Age verification](#age-verification) needs `verifier-mdoc` as well.
 
 ```kotlin
@@ -118,7 +120,9 @@ or the link a same-device user was sent, has it. It lets a wallet post a respons
 reads an outcome. `awaitOutcome(txId, pollToken)` does, with the `PollToken` that `start()`
 returned to the checkout alone or, same-device, the one `consumeResponseCode` hands the
 user-agent that came back with the response code. Keep the token in a server-side session
-or an HttpOnly cookie, never in a URL or a log.
+or an HttpOnly cookie, never in a URL or a log. `consumeResponseCode` asks for nothing the
+redirect URL does not carry: before calling it, check that the returning browser holds the
+session that started the transaction, and otherwise leave the code unspent.
 
 `FlowOutcome.Verified` means that the issuer is trusted — under a federation, for the
 credential type presented — and that type is the one requested; that the signature, the
@@ -181,11 +185,19 @@ to `flow.handleWalletResponse(TransactionId(id), DirectPostBody(form))`. Answer 
 JSON: 200 and `{}` for `Verified`, whatever the age, and for `WalletErrorAcknowledged`; for
 anything else 400, with a sentence for the user that is always the same, never the `detail`. The
 checkout reads the outcome with `awaitOutcome(started.id, started.pollToken)`.
+`handleWalletResponse` blocks the calling thread until the verification is done, its network
+fetches included where there are any (for SD-JWT VC, trust and status, each bounded by the
+fetcher's total timeout, 10 s by default with `HttpDocumentFetcher`): call it on a thread that
+may block, never on an event loop.
 
 - **Whom to trust.** Zilath ships no trust list. For AltID the guide "Technical Integration:
   AltID" prints the issuer certificates, one for its test environment and one for production
   (Table 13), and asks verifiers to be ready for more than one: `fromPem` takes several. Pin
-  those certificates, not the public CA above the production one, which certifies others too.
+  the certificate of the environment the deployment serves: in production the production signer
+  alone, with its successor beside it during a renewal, never the test one, whose attestations
+  are of test identities. Pin the signer, not the public CA above the production one, which
+  certifies others too: every certificate in the text `fromPem` reads becomes an anchor, so a
+  file with the signer's chain trusts that CA as well.
 - **Which app answers.** `av://` is not reserved to anyone, so any app on the phone may take the
   link. `authorizationEndpoint` puts the app link of one wallet in its place.
 - **Beside the Spring Boot starter**, declare the flow with `@Bean(defaultCandidate = false)` and
@@ -218,6 +230,10 @@ does the same for a `FederationTrustEvaluator`:
 @Bean
 fun statusListFetcher(): StatusListFetcher = HttpDocumentFetcher()
 ```
+
+`HttpDocumentFetcher` refuses a response over 1 MiB, and that bounds a status list before the
+checker's own cap (16 MiB inflated) does: for a list that travels larger, raise it with
+`HttpDocumentFetcher(maxResponseBytes = ...)`, or every lookup in it ends `UNKNOWN`.
 
 **A `StatusChecker` that always answers `VALID` switches revocation off.** It is only ever
 called for a credential that carries a status reference, so a constant `VALID` is the wrong

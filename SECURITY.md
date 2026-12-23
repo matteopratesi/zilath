@@ -105,23 +105,37 @@ are not bugs; a report about them will be closed with a pointer here.
    user-agent that came back; a wrong token reads `Unknown`, as a transaction that does not
    exist would. The flow keeps only the token's hash. Where the token lives — a server-side
    session, an HttpOnly cookie, never a URL or a log — and which browser a checkout page
-   answers are the application's to decide.
+   answers are the application's to decide. So is the same-device return:
+   `consumeResponseCode` asks for nothing the redirect URL does not carry, so before calling
+   it check that the returning browser holds the session that started the transaction, and
+   otherwise leave the code unspent.
 3. **The default transaction store is in-memory** and single-process. It is not durable and
    not shared across nodes, and by default it holds at most 10,000 transactions: `start()`
    allocates one for whoever reaches the page that calls it, so rate-limit that page or bind
-   it to a session. A clustered deployment needs its own `TransactionStore` — the starter
+   it to a session. A response to a transaction can cost outbound fetches too: with
+   `FederationTrustEvaluator`, the documents of a trust chain, fetched before the issuer's
+   signature is checked, and, for a presentation that passes the checks before it, a status
+   list; the library caches neither. A clustered deployment needs its own `TransactionStore` — the starter
    uses the application's bean when there is one — with the properties listed in that
    interface's documentation.
 4. **Trust anchors are yours to configure.** The library verifies chains against the anchor
-   keys you give it. It has no opinion about which federation deserves that trust. Within
+   keys you give it, and never updates them from what the anchor publishes: when the anchor
+   announces a new key, add it beside the old one before the anchor starts signing with it,
+   and remove the old one only once the anchor has dropped it, or every credential under the
+   anchor is refused. It has no opinion about which federation deserves that trust. Within
    the federation, an issuer is trusted for the credential types its metadata lists in
    `credential_configurations_supported`, after its superiors' `metadata_policy`. Trust
    marks are not checked, so a member in any role that lists a type in its own
-   configuration is trusted for it, unless a superior's policy removes it. A `trust_chain`
-   carried by a credential is refreshed online, so that a statement the superior has
-   withdrawn counts as a revocation; with `offlineFallback = true`, a statement that cannot
-   be fetched is taken from the chain, and a withdrawal is missed for as long as the
-   superior that withdrew it cannot be reached.
+   configuration is trusted for it, unless a superior's policy removes it. A superior's
+   metadata, policy or withdrawal binds an entity only on chains through that superior's
+   statement: another member allowed to have subordinates can vouch for the same entity,
+   unless the anchor's `max_path_length` or `allowed_entity_types` on every member prevents
+   it (where all your issuers sit directly under the anchor, `maxChainLength = 2` does too).
+   A `trust_chain` carried by a credential is refreshed online, so that a statement the
+   superior has withdrawn counts as a revocation; with `offlineFallback = true`, a statement
+   that cannot be fetched is taken from the chain, and a withdrawal is missed for as long as
+   the superior that withdrew it cannot be reached. Only a 404 or a 410 says that a document
+   is withdrawn: any other failure, whatever the status, counts as not reached.
 5. **An age verification is about whoever answered, who may not be your customer.** First, what
    it says of them is in the claim and not in the outcome: `Verified` means that the document
    is genuine and answers this request, `age_over_18` may be `false`, and the application must let
@@ -136,10 +150,14 @@ are not bugs; a report about them will be closed with a pointer here.
 6. **X.509 issuer trust is the list you configure, and nothing on it is checked for
    revocation.** `X509TrustEvaluator` asks no CRL and no OCSP responder: to stop trusting a
    signer, take it off the list. A CA on the list vouches for everyone it certifies, a web
-   server included, since nothing in the certificates tells a document signer from one. Where
-   the signer's certificate comes from a public CA, as AltID's production one does, put the
-   signer's own certificate on the list. `verifier-mdoc` checks no status of the document
-   either: one that carries a `status` is rejected.
+   server included, since the library does not look at the extended key usage: AltID's test
+   certificate names none of a document signer. Where an issuer's CA marks its document
+   signers (for an mDL, `1.0.18013.5.1.2`), a `TrustEvaluator` of your own can require it.
+   Where the signer's certificate comes from a public CA, as AltID's production one does, put
+   the signer's own certificate on the list. Keep a test environment's certificate off a
+   production list: with it, whoever can get an attestation from that environment passes.
+   `verifier-mdoc` checks no status of the document either: one that carries a `status` is
+   rejected.
 7. **An mdoc is held to the instant of your clock.** There is no tolerance: a server whose clock
    is behind refuses a document that has just become valid, and one that is ahead refuses the
    last moments of another. Keep it synchronised.
@@ -184,6 +202,15 @@ verified from one end to the other against the production federation documents a
   and Nimbus JOSE+JWT refuses any JOSE header over 20,000, a limit that is not configurable.
   Such a card is rejected (`MALFORMED`, "issuer JWT header exceeds the parser limit"). The
   test's card carries no chain, which is resolved online.
+
+**An issuer that changes its key turns its earlier cards away.** A credential, or a status list
+token, verifies only with a key in the issuer's current resolved `jwks`: historical keys are not
+read, so once the issuer drops a key, every card signed under it is refused.
+
+**A relying party with an `openid_federation:` client id publishes its URIs as bases.** The
+`request_uris`, `response_uris` and `redirect_uris` it attests are the configured bases, and
+what it sends appends the transaction id: a wallet that compares them for equality would refuse
+it. Which comparison a wallet makes has not been observed.
 
 **Age verification has met one wallet, in its test environment.** The response the tests replay
 was made by the app "AltID StableTest", build 1.3.0, on 2026-12-18, and

@@ -28,8 +28,9 @@ Check the record actually resolves before pressing verify:
 dig +short TXT zilath.dev
 ```
 
-If you ever let `zilath.dev` lapse, the namespace stays yours — Central does not re-verify —
-but you would lose the ability to prove it again. Keep the domain renewed.
+If you ever let `zilath.dev` lapse, whoever registers it next gets its DNS and every mailbox
+on it. Keep the domain renewed, and give the Central and GitHub accounts an address outside
+it, with two-factor authentication.
 
 ### 2. Create a Central Portal user token
 
@@ -65,8 +66,9 @@ gpg --send-keys --keyserver keys.openpgp.org <KEY_ID>
 
 RSA 4096, sign-only, three years. RSA rather than Ed25519 because what matters here is that
 the signature verifies in whatever tool meets the artifact, forever; expiry is safe because
-signatures made while the key was valid stay valid, and an expired key fails the bundle
-*before* an upload rather than after.
+signatures made while the key was valid stay valid. Nothing in the build or in
+`verify-bundle.sh` notices an expired key: check its date before a release
+(`gpg --list-secret-keys`).
 
 The user id goes on a public keyserver and stays there. Decide the name and email before
 generating, not after.
@@ -80,7 +82,7 @@ security add-generic-password -a "$USER" -s zilath-signing-pass -w
 The key itself does not go in the keychain. It is already on this machine, in the GnuPG
 keyring, protected by that passphrase — copying it into a second store would mean two
 things to guard, two things to rotate and two things to leak, for no gain. The release step
-exports it into an environment variable that lives for one shell.
+exports it into an environment variable of the one command that builds the bundle.
 
 Note that `gpg --armor --export-secret-keys` emits the key **still protected by the
 passphrase**: that is why the build needs both `ZILATH_SIGNING_KEY` and
@@ -194,7 +196,11 @@ available everywhere and `GPG_TTY` is what this file assumes.
    libraries that parse what a wallet or a federation sends: Nimbus JOSE+JWT, the EUDI
    SD-JWT library, kotlinx-serialization, Multipaz for `verifier-mdoc`, and Spring Boot for
    the starter. The pins are frozen on purpose, so nothing else will tell you that one of them
-   has an advisory. A version bump belongs in its own pull request, before the release one.
+   has an advisory. Look at the vendors' own pages too, since the two databases do not show
+   all of their advisories: <https://spring.io/security>,
+   <https://tomcat.apache.org/security-11.html>, and the Security tab of the GitHub
+   repositories of jackson-core, jackson-databind and Multipaz. A version bump belongs in
+   its own pull request, before the release one.
 
    Every dependency and plugin is checked against the SHA-256 recorded in
    `gradle/verification-metadata.xml`, and the build fails on anything missing or different.
@@ -211,7 +217,8 @@ available everywhere and `GPG_TTY` is what this file assumes.
    ```
 
    Read the diff of the file before committing it: every new line is an artifact the
-   release will be built from.
+   release will be built from. An `also-trust` line means that the bytes of an already
+   pinned version changed: stop, and compare with the checksum the publisher shows.
 
    Then **re-read `README.md`, `SECURITY.md` and `docs/privacy-by-design.md` against the
    code being released**: every sentence about what the library does, keeps, returns or
@@ -223,21 +230,18 @@ available everywhere and `GPG_TTY` is what this file assumes.
    had shipped without it. Correct what is wrong in the release pull request, before the
    review starts.
 
-3. **Export the signing key for this shell only.**
+3. **Build the bundle, handing the signing key to that command alone.**
 
    ```sh
-   export ZILATH_SIGNING_KEY="$(gpg --armor --export-secret-keys <FINGERPRINT>)"
-   export ZILATH_SIGNING_PASSWORD="$(security find-generic-password -a "$USER" -s zilath-signing-pass -w)"
+   ZILATH_SIGNING_KEY="$(gpg --armor --export-secret-keys <FINGERPRINT>)" \
+   ZILATH_SIGNING_PASSWORD="$(security find-generic-password -a "$USER" -s zilath-signing-pass -w)" \
+     ./gradlew --no-daemon centralBundle
    ```
 
-   Without `ZILATH_SIGNING_KEY` the build simply does not sign, and `centralBundle` refuses
-   to produce an unsigned bundle rather than letting you discover it at upload time.
-
-4. **Build the bundle.**
-
-   ```sh
-   ./gradlew centralBundle
-   ```
+   Do not `export` them: every later command of the shell would inherit both, and a Gradle
+   daemon would keep them after the build. Without `ZILATH_SIGNING_KEY` the build simply does
+   not sign, and `centralBundle` refuses to produce an unsigned bundle rather than letting you
+   discover it at upload time.
 
    The result is `build/central/zilath-central-bundle.zip`, containing every module in
    `publishedModules` (`gradle/publishing.gradle.kts`), each with its jar, sources jar, Dokka
@@ -252,7 +256,7 @@ available everywhere and `GPG_TTY` is what this file assumes.
    builds, so a bundle built on top of it would otherwise carry artifacts from an earlier
    release straight into an upload that cannot be taken back.
 
-5. **Look inside the bundle before uploading.** This is the last moment at which anything is
+4. **Look inside the bundle before uploading.** This is the last moment at which anything is
    reversible.
 
    ```sh
@@ -265,7 +269,8 @@ available everywhere and `GPG_TTY` is what this file assumes.
    - every artifact belongs to the version being released — asserted positively against the
      expected version, not by excluding one old version somebody remembered — and is one of the
      five files a module publishes;
-   - every artifact has its `.asc`, `.md5` and `.sha1`;
+   - every artifact has its `.asc`, `.md5` and `.sha1`: that the files are there, not what
+     they hold. No signature, signer or checksum is verified;
    - nothing from `demo-checkout` or the test fixtures got in;
    - the bundle holds exactly the modules marked "yes" under "What gets published", no more
      and no fewer. The script carries the same list (`EXPECTED_MODULES`), and the two change
@@ -276,17 +281,20 @@ available everywhere and `GPG_TTY` is what this file assumes.
    wrong and refuses — and nothing it reports is fixable after an upload. To eyeball the
    contents yourself as well: `unzip -l build/central/zilath-central-bundle.zip`.
 
-6. **Upload.** Either drop the zip in the Portal's *Publish* page, or use the API with the
+5. **Upload.** Either drop the zip in the Portal's *Publish* page, or use the API with the
    user token from step 2:
 
    ```sh
    TOKEN_USER=$(security find-generic-password -a "$USER" -s zilath-central-user -w)
    TOKEN_PASS=$(security find-generic-password -a "$USER" -s zilath-central-pass -w)
 
-   DEPLOYMENT_ID=$(curl -sS --fail-with-body -X POST \
-     https://central.sonatype.com/api/v1/publisher/upload \
-     -H "Authorization: Bearer $(printf '%s:%s' "$TOKEN_USER" "$TOKEN_PASS" | base64)" \
-     -F bundle=@build/central/zilath-central-bundle.zip)
+   # The header goes through stdin: on curl's command line, any process could read it.
+   DEPLOYMENT_ID=$(printf 'Authorization: Bearer %s' \
+     "$(printf '%s:%s' "$TOKEN_USER" "$TOKEN_PASS" | base64)" |
+     curl -sS --fail-with-body -X POST \
+       https://central.sonatype.com/api/v1/publisher/upload \
+       -H @- \
+       -F bundle=@build/central/zilath-central-bundle.zip)
 
    [ -n "$DEPLOYMENT_ID" ] || { echo "upload failed: no deployment id" >&2; exit 1; }
    echo "$DEPLOYMENT_ID"
@@ -302,7 +310,7 @@ available everywhere and `GPG_TTY` is what this file assumes.
    The API shape has changed before; if the call is rejected, trust the Portal documentation
    over this file and correct this file afterwards.
 
-7. **Tag and push, only once the Portal says the deployment is PUBLISHED.**
+6. **Tag and push, only once the Portal says the deployment is PUBLISHED.**
 
    Not after the upload, and not after validation: a staged deployment that validated is not
    a release, and a tag on one claims a version nobody can download.
@@ -330,7 +338,7 @@ available everywhere and `GPG_TTY` is what this file assumes.
    Tagging after publication rather than before keeps the repository from claiming a release
    that does not exist — and makes `git tag` the honest answer to "what is out there".
 
-8. **Set the next development version** back to `-SNAPSHOT` and commit.
+7. **Set the next development version** back to `-SNAPSHOT` and commit.
 
 ## What gets published
 

@@ -29,6 +29,7 @@ travels unsigned in the link, what comes back is an mdoc, and no revocation stat
 | Request | A DCQL query naming the credential type and the claim paths you ask for | Signed into the request object (JAR) the wallet fetches |
 | Response | The wallet's response, carrying the SD-JWT VC presentation and its key-binding JWT. **Encrypted only on profiles that require it** — see below | Decrypted or parsed in memory; never written |
 | Verification | Issuer signature, trust chain, key binding (`nonce`, `aud`, `sd_hash`), disclosure digests, validity window, the claims the request asked for, revocation status | Nothing written anywhere |
+| Fetches | With `FederationTrustEvaluator`, the federation documents of the issuer and of its superiors; the status list the credential points at | Requested from the issuer's host, its superiors and the status list's host, at every verification; the library caches none of them (§5) |
 | Result | `Verified(claims)` — the requested claims that are present (with `claim_sets`, those of the first combination satisfied; for a query without `claims`, the claims the holder disclosed) plus `iss` and `vct`; the rest of the SD-JWT VC envelope (`cnf`, `status`, `sub`, `aud`, `exp`, `nbf`, `iat`, `jti`, `_sd_alg`) never, see §4 — or `Rejected(reason)` | Returned to your application; recorded on the transaction |
 
 **Whether the response is encrypted depends on the profile you select.** `ItWalletProfile`, the
@@ -114,14 +115,18 @@ so you can do this; the consequences are yours.
 **Verification receipts** (`VerificationReceipts`) are the artifact designed to be kept.
 A receipt is a signed JWT carrying: the issuer (your client id), the transaction id as
 `jti`, the issue time, `outcome` (`verified` or `rejected`), `entitled` (a boolean), the
-claim paths that were **requested**, and a SHA-256 hash of the request. It records that a
-verification happened and how it came out. The two are different facts: `outcome` is the
+claim paths that were **requested**, and a SHA-256 hash of the request. The hash is unsalted
+and covers the whole DCQL query, `values` included: when a query names a value particular to
+one person (a birth date, a name), whoever holds a `verified` receipt and knows the query's
+shape can recover it by trying candidates, and receipts for the same query share the hash. It
+records that a verification happened and how it came out. The two are different facts: `outcome` is the
 library's, whether the presentation verified; `entitled` is **yours**, your verdict on the
 disclosed claims, which you pass when you issue the receipt
 (`ReceiptOutcome.VERIFIED_ENTITLED`, `VERIFIED_NOT_ENTITLED` or `REJECTED`). A card that
 verifies and says `constant_attendance_allowance: false` is verified and not entitled, and
 its receipt should say so — so issue it after your entitlement rule has run, not on the
-first poll that reads `Verified`. **It contains no claim values**, so it is the
+first poll that reads `Verified`. **No claim value is written in it** (for a query with
+`values`, see the hash above), so it is the
 thing a venue archives instead of a copy of someone's medical paperwork — under the
 retention rules in §6, because a receipt linked to a person is still personal data.
 
@@ -160,7 +165,9 @@ retention rules in §6, because a receipt linked to a person is still personal d
 - **Diagnostic detail stays server-side at the HTTP boundary.** The Spring endpoint answers
   the wallet with the HTTP status IT-Wallet 1.4.7 §12.2.1.6.1 tabulates and one fixed
   description per status, and keeps the reason code and `detail` in the log, bounded to
-  one line.
+  one line. That holds for what reaches the controller: a request Spring or the servlet
+  container refuses before then gets their own error answer, without the endpoints'
+  `Cache-Control: no-store`, and is logged as they decide, a stack trace included.
 - **On the IT-Wallet profile, responses are encrypted and not merely signed.** `direct_post.jwt`
   with ECDH-ES and A256GCM or A128GCM: the presentation is unreadable to anything between wallet
   and verifier. Each transaction publishes an encryption key of its own, whose private half
@@ -183,11 +190,17 @@ An honest list is more useful than a short one.
    value in your process. This library cannot prevent your application from logging it,
    storing it, or sending it somewhere. Nothing here substitutes for your own review of
    what you do with the result.
-4. **Revocation checking leaks metadata to the status provider.** Fetching a status list
-   tells whoever serves it that someone is checking a credential at that moment. Status
-   lists are designed so that the individual index is hidden in a large list, which is the
-   mitigation the format provides, but the fetch itself is observable. Consider caching if
-   your volumes make the timing meaningful.
+4. **Trust evaluation and revocation checking leak metadata.** Fetching a status list
+   tells whoever serves it that someone, at your address, is checking a credential at that
+   moment. The format hides the index in a large list, but that depends on the issuer
+   publishing large, shared ones, which the library does not check: an issuer that gives each
+   credential a URI of its own, or a tiny list, learns which credential was checked, when and
+   from where. With `FederationTrustEvaluator`, every verification also contacts the issuer's
+   host and every superior, and the direct superior is asked about the issuer by name: they
+   learn that your server is verifying one of that issuer's credentials, and when, and an
+   `iss` unique to a credential would identify it. A short-lived cache in your
+   `StatusListFetcher` or `FederationFetcher` reduces the repeated signal, not the first, and
+   a revocation or a withdrawal is then heard later by as much.
 5. **Only the credential's own issuer may answer for its status.** The status list token is
    validated before it is believed — signature against the issuer's trusted keys, `typ`,
    `sub` against the referenced URI, and expiry. The specification allows a credential to
@@ -271,8 +284,8 @@ Zilath handles the cryptography and the minimisation. It does not handle your ob
   accounting obligations, access limited to who needs it, deletion when the period ends —
   and no receipt archive that quietly becomes a register of who is disabled.
 
-  Said plainly, because the temptation is real: receipts exist so you can prove a check
-  happened if someone contests it, not so you can build a list. If you are still receiving
+  Said plainly, because the temptation is real: receipts exist so you have your own signed
+  record of a check if someone contests it, not so you can build a list. If you are still receiving
   medical certificates by email, that is the practice to end — a signed receipt is lighter
   and far more defensible than an attachment from two months ago.
 
@@ -285,7 +298,7 @@ Zilath handles the cryptography and the minimisation. It does not handle your ob
 | What a receipt contains | `verifier-openid4vp/.../VerificationReceipts.kt` |
 | Reason codes carry no content | `verifier-core/.../CredentialVerifier.kt`, `RejectionReason` |
 | Only the requested claims, plus `iss` and `vct`, reach the outcome; never the envelope | `verifier-core/.../ClaimsOutcome.kt`, `outcomeClaims`, `ENVELOPE_CLAIMS` |
-| A presentation disclosing an envelope claim is refused | `verifier-core/.../DisclosureChecks.kt`, `checkEnvelopeIsPlaintext` |
+| A presentation disclosing a claim SD-JWT VC wants in plaintext (`iss`, `nbf`, `exp`, `cnf`, `vct`, `vct#integrity`, `status`) or `_sd_alg` is refused; `sub`, `aud`, `iat` and `jti` may be disclosed and never reach the outcome | `verifier-core/.../DisclosureChecks.kt`, `checkEnvelopeIsPlaintext` |
 | The credential type is the one requested | `verifier-core/.../SdJwtVcCredentialVerifier.kt`, `checkCredentialType` |
 | The outcome is read with a poll token, not the transaction id | `verifier-openid4vp/.../VerificationFlow.kt`, `awaitOutcome`, `PollToken` |
 | Nothing is handed out past expiry | `verifier-openid4vp/.../Expiry.kt` |
