@@ -24,8 +24,8 @@ import com.nimbusds.jose.jwk.Curve
 import com.nimbusds.jose.jwk.ECKey
 import com.nimbusds.jose.jwk.KeyUse
 import com.nimbusds.jose.jwk.gen.ECKeyGenerator
+import com.nimbusds.jose.util.Base64URL
 import dev.zilath.verifier.core.RejectionReason
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 
 /*
@@ -48,30 +48,70 @@ internal val ACCEPTED_RESPONSE_ENCS = listOf(RESPONSE_ENCRYPTION_ENC, "A128GCM")
  * wallet MUST echo the kid of the key it selected); before the fourth internal review a
  * foreign kid was never looked at. An absent kid stays accepted — wallets that omit it
  * exist, and decryption proves the key anyway.
+ *
+ * The plaintext is the response object, or a compact JWS whose payload is: what a wallet sends
+ * when it honours the `authorization_signed_response_alg` of the federation metadata. Its
+ * signature is NOT verified, and nothing the flow relies on would be proven by it: a response
+ * is bound to its transaction by the key it is encrypted to, its `state`, and the nonce and
+ * audience the key binding JWT inside the presentation is signed over. One level only: a
+ * payload that is itself a JWS is not a response object. The protected header of the JWE and
+ * the response object are both held to [checkResponseJsonShape] before they are parsed.
  */
 internal fun decryptWalletResponse(
     jwe: String,
     config: RelyingPartyConfiguration,
     transactionKey: ECKey?,
 ): JsonObject {
-    val header =
-        runCatching { JWEObject.parse(jwe).header }
-            .getOrElse { flowReject(RejectionReason.MALFORMED, "wallet response is not a JWE") }
+    checkResponseJsonShape(Base64URL(jwe.substringBefore('.')).decodeToString())
+    val header = jweHeaderOf(jwe)
     checkResponseEncryptionHeader(header)
     val kid = header.keyID
     val candidates =
         listOfNotNull(transactionKey, config.keys.responseEncryptionKey)
             .filter { kid == null || it.keyID == kid }
     if (candidates.isEmpty()) flowReject(RejectionReason.MALFORMED, "response JWE kid names no key of this transaction")
-    return candidates.firstNotNullOfOrNull { key ->
-        runCatching {
-            // A fresh parse per key: a failed decryption must leave nothing behind.
-            val jweObject = JWEObject.parse(jwe)
-            jweObject.decrypt(ECDHDecrypter(key))
-            Json.parseToJsonElement(jweObject.payload.toString()) as JsonObject
-        }.getOrNull()
-    } ?: flowReject(RejectionReason.MALFORMED, "wallet response cannot be decrypted")
+    val plaintext =
+        candidates.firstNotNullOfOrNull { key -> plaintextOrNull(jwe, key) }
+            ?: flowReject(RejectionReason.MALFORMED, "wallet response cannot be decrypted")
+    return responseObjectOf(plaintext)
 }
+
+private fun jweHeaderOf(jwe: String): JWEHeader =
+    try {
+        JWEObject.parse(jwe).header
+    } catch (ignored: Exception) {
+        flowReject(RejectionReason.MALFORMED, "wallet response is not a JWE")
+    }
+
+/** What [jwe] decrypts to with [key], or null when it does not. */
+private fun plaintextOrNull(
+    jwe: String,
+    key: ECKey,
+): String? =
+    try {
+        // A fresh parse per key: a failed decryption must leave nothing behind.
+        val jweObject = JWEObject.parse(jwe)
+        jweObject.decrypt(ECDHDecrypter(key))
+        jweObject.payload.toString()
+    } catch (ignored: Exception) {
+        null
+    }
+
+/** The response object in a decrypted [plaintext]: see [decryptWalletResponse]. */
+private fun responseObjectOf(plaintext: String): JsonObject {
+    val text =
+        if (COMPACT_JWS.matches(plaintext)) {
+            Base64URL(plaintext.split('.')[1]).decodeToString()
+        } else {
+            plaintext
+        }
+    checkResponseJsonShape(text)
+    return jsonOrNull(text) as? JsonObject
+        ?: flowReject(RejectionReason.MALFORMED, "wallet response is not a JSON object")
+}
+
+/** RFC 7515 §7.1: header, payload and signature in base64url; the signature is empty when `alg` is `none`. */
+private val COMPACT_JWS = Regex("[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*")
 
 /**
  * A fresh encryption key for one transaction: P-256 for ECDH-ES, with a random kid so that
