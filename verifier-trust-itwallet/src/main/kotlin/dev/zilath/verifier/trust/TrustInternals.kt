@@ -61,10 +61,20 @@ internal class AnchorUnreachable(
 ) : FederationUnreachable(message)
 
 /**
+ * The fetcher refused to ask: it had no name lookup left to make, or it does not dereference that
+ * URL. Another superior may make good for it, as for any dead end, but never a carried document:
+ * a stranger can hold every lookup, and would have an issuer trusted whose superior was there to
+ * say no. So when no path makes a valid chain it counts before a [FederationUnreachable].
+ */
+internal class NotAsked(
+    message: String,
+) : TrustFailure(message)
+
+/**
  * Ends the evaluation where it is: neither another superior nor a carried document makes good
- * for it. Above all for a document that was not asked for, because the time or the fetches
- * allowed were spent, or the fetcher or the thread was stopped: counted as unreachable, that
- * would trust an issuer whose superior was there to say no.
+ * for it. The time or the fetches allowed are spent or the thread was interrupted, and nothing
+ * more can be asked; or it is the anchor's own configuration, on which every chain depends, that
+ * the fetcher refuses to ask for, or that is missing or not genuine.
  */
 internal class EvaluationOver(
     message: String,

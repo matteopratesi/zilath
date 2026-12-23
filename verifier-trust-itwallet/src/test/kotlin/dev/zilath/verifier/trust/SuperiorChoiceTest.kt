@@ -19,7 +19,9 @@ package dev.zilath.verifier.trust
 import com.nimbusds.jose.jwk.Curve
 import com.nimbusds.jose.jwk.ECKey
 import com.nimbusds.jose.jwk.gen.ECKeyGenerator
+import dev.zilath.verifier.core.LookupSlotsTakenException
 import dev.zilath.verifier.core.TestVectors
+import dev.zilath.verifier.core.UnusableUrlException
 import dev.zilath.verifier.trust.FederationFixtures.ANCHOR_ID
 import dev.zilath.verifier.trust.FederationFixtures.INTERMEDIATE_ID
 import dev.zilath.verifier.trust.FederationFixtures.LEAF_ID
@@ -191,7 +193,7 @@ class SuperiorChoiceTest {
     }
 
     @Test
-    fun `with the anchor silent, or its configuration not its own, no other superior is asked`() {
+    fun `with the anchor silent or refused, or its configuration not its own, no other superior is asked`() {
         leafLists(ANCHOR_ID, INTERMEDIATE_ID)
         federation.goesSilent(ANCHOR_ID)
         assertThat(untrustedReason(decide())).contains("cannot fetch an entity configuration")
@@ -200,6 +202,10 @@ class SuperiorChoiceTest {
         val impostor = ECKeyGenerator(Curve.P_256).keyID(anchorKey.keyID).generate()
         federation.publishes(ANCHOR_ID, signedStatement(impostor, ANCHOR_ID, ANCHOR_ID))
         assertThat(untrustedReason(decide())).contains("does not verify with the configured keys")
+        assertThat(federation.fetched).containsExactly(configurationUrl(LEAF_ID), configurationUrl(ANCHOR_ID))
+        federation.fetched.clear()
+        federation.at(configurationUrl(ANCHOR_ID)) { throw LookupSlotsTakenException("refused") }
+        assertThat(untrustedReason(decide(offlineChain(), offlineFallback = true))).contains("refused to ask")
         assertThat(federation.fetched).containsExactly(configurationUrl(LEAF_ID), configurationUrl(ANCHOR_ID))
     }
 
@@ -237,6 +243,36 @@ class SuperiorChoiceTest {
         leafLists(ANCHOR_ID, INTERMEDIATE_ID)
         federation.withdraws(ANCHOR_ID, LEAF_ID).goesSilent(INTERMEDIATE_ID)
         assertThat(trustedKeyIds(decide(intermediatedChain(), offlineFallback = true))).containsExactly(issuerKid)
+    }
+
+    @Test
+    fun `a superior the fetcher refuses to ask gives way to the next, and never to the carried chain`() {
+        for (refusal in listOf(LookupSlotsTakenException("refused"), UnusableUrlException("refused"))) {
+            federation.at(configurationUrl(DEAD)) { throw refusal }
+            leafLists(DEAD, INTERMEDIATE_ID)
+            federation
+                .publishes(INTERMEDIATE_ID, intermediateConfiguration())
+                .vouches(INTERMEDIATE_ID, LEAF_ID, intermediatedChain()[1])
+            assertThat(trustedKeyIds(decide())).describedAs("%s", refusal).containsExactly(issuerKid)
+            // The other superior is silent, which without the refusal would be an outage. The
+            // carried chain's superior is asked first: the refusal comes after the silence with
+            // one of these cards, and before it with the other.
+            federation.goesSilent(INTERMEDIATE_ID)
+            for (card in listOf(intermediatedChain(), offlineChain())) {
+                assertThat(untrustedReason(decide(card, offlineFallback = true)))
+                    .describedAs("%s", refusal)
+                    .contains("the fetcher refused to ask")
+            }
+        }
+    }
+
+    @Test
+    fun `a superior of the carried chain the fetcher refuses to ask is not answered for by its copy`() {
+        // The issuer is silent, so the chain is refreshed, and the intermediate has withdrawn it.
+        federation.goesSilent(LEAF_ID).withdraws(INTERMEDIATE_ID, LEAF_ID)
+        federation.at(configurationUrl(INTERMEDIATE_ID)) { throw LookupSlotsTakenException("refused") }
+        assertThat(untrustedReason(decide(intermediatedChain(), offlineFallback = true)))
+            .contains("the fetcher refused to ask")
     }
 
     @Test

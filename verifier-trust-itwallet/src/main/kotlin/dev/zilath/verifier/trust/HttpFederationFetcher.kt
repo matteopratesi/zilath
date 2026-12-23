@@ -27,8 +27,9 @@ import java.time.Duration
  * connection to those alone, no redirects, bounded time and size — with the server's 404 or
  * 410 passed on as [FederationDocumentNotFoundException], the federation's answer that it
  * does not publish the document. Every other failure, a refused destination among them,
- * counts as the federation not reached, but for the two [HttpDocumentFetcher.fetch] names: a URL
- * it does not dereference and no lookup left to make end the evaluation.
+ * counts as the federation not reached, but for the two [HttpDocumentFetcher.fetch] names: after
+ * a URL it does not dereference, or with no lookup left to make, another superior may be asked and
+ * a document the credential carries is not used.
  *
  * A [FederationTrustEvaluator] given this fetcher has it look up the anchor's hosts, and those
  * of the chains it has validated, apart from the names strangers put in a credential, which can

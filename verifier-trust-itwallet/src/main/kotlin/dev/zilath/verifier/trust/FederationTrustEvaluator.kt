@@ -37,8 +37,9 @@ import java.time.Duration
  *    `{iss}/.well-known/openid-federation`, then subordinate statements walking
  *    `authority_hints` up to the configured anchor, via the injectable [FederationFetcher].
  *    At each level the anchor is asked first when it is listed, then the superior the
- *    `trust_chain` names, then the others in their order: one that does not answer, does not
- *    know the entity or leads nowhere gives way to the next. A chain is validated as soon as it
+ *    `trust_chain` names, then the others in their order: one that does not answer, that the
+ *    fetcher refuses to ask, that does not know the entity or that leads nowhere gives way to
+ *    the next. A chain is validated as soon as it
  *    reaches the anchor, and the superiors through which it does not validate give way too. The
  *    first that does decides. The anchor's own configuration is verified with the configured keys
  *    before its fetch endpoint is used.
@@ -64,10 +65,10 @@ import java.time.Duration
  * An evaluation makes up to 12 fetches — more only when `maxChainLength` is above 6, up to one
  * walk of that length — never two of the same URL, and starts none once `maxEvaluationTime` is
  * over. When either runs out the issuer is untrusted, with `offlineFallback` too: a superior that
- * was not asked is not one that did not answer. The same goes for a fetch the fetcher refused
- * to make (a [dev.zilath.verifier.core.LookupSlotsTakenException] or an
- * [dev.zilath.verifier.core.UnusableUrlException]) and for an interrupted thread, whose interrupt
- * flag stays set.
+ * was not asked is not one that did not answer. The same goes for an interrupted thread, whose
+ * interrupt flag stays set, and, when no other superior makes a valid chain, for a fetch the
+ * fetcher refused to make (a [dev.zilath.verifier.core.LookupSlotsTakenException] or an
+ * [dev.zilath.verifier.core.UnusableUrlException]).
  *
  * With `offlineFallback` the evaluator also remembers the configuration each issuer's own host
  * last served in a chain that validated, and when that host does not answer uses it rather than
@@ -272,11 +273,12 @@ fun interface FederationFetcher {
      * the server says there is no such document, and any other exception on a transport
      * error, which counts as a host that cannot be reached.
      *
-     * Except these, which end the evaluation, because they say that the host was not asked:
-     * [dev.zilath.verifier.core.LookupSlotsTakenException] and
-     * [dev.zilath.verifier.core.UnusableUrlException], and an [InterruptedException] or an
-     * [java.io.InterruptedIOException] that is not a timeout, or anything thrown while the
-     * thread is interrupted. They count as the cause of another exception too.
+     * Except these, which say that the host was not asked, and for which a document the credential
+     * carries is never used. They count as the cause of another exception too.
+     * - [dev.zilath.verifier.core.LookupSlotsTakenException] and
+     *   [dev.zilath.verifier.core.UnusableUrlException]: another superior is tried, if there is one.
+     * - An [InterruptedException] or an [java.io.InterruptedIOException] that is not a timeout, or
+     *   anything thrown while the thread is interrupted: the evaluation ends.
      */
     fun fetch(url: String): String
 }

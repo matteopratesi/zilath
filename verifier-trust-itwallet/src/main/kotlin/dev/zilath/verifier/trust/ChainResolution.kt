@@ -85,8 +85,9 @@ private fun validated(
  * here, so refreshing it asks first for the superiors the issuer chose; the fresh documents still
  * decide, and a superior the entity no longer lists is not asked.
  *
- * When no path makes a valid chain the failure is [FederationUnreachable] if any superior could
- * not be asked, since the path might have been there, and otherwise that of the first one tried.
+ * When no path makes a valid chain the failure is [NotAsked] if the fetcher refused to ask any
+ * superior, otherwise [FederationUnreachable] if any did not answer, since the path might have
+ * been there, and otherwise that of the first one tried.
  */
 internal fun resolveChain(
     documents: FederationDocuments,
@@ -147,8 +148,15 @@ private class Climb(
     ): TrustFailure =
         when {
             latest !is TrustFailure || latest is EvaluationOver || latest is AnchorUnreachable -> throw latest
-            earlier == null || (latest is FederationUnreachable && earlier !is FederationUnreachable) -> latest
+            earlier == null || weightOf(latest) > weightOf(earlier) -> latest
             else -> earlier
+        }
+
+    private fun weightOf(deadEnd: TrustFailure): Int =
+        when (deadEnd) {
+            is NotAsked -> 2
+            is FederationUnreachable -> 1
+            else -> 0
         }
 
     private fun superiorsToAsk(
@@ -171,8 +179,9 @@ private class Climb(
  * federation unreachable: each superior is asked again for its statement about the entity below
  * it, and one that does not answer is answered for by the copy the chain carries. Any answer
  * that comes back is final: a superior that has withdrawn the entity below it is heard, whatever
- * else could not be reached. What was fetched already is not fetched again. The chain this makes
- * is validated like any other, and there is no other to try.
+ * else could not be reached, and one the fetcher refuses to ask makes the issuer untrusted. What
+ * was fetched already is not fetched again. The chain this makes is validated like any other,
+ * and there is no other to try.
  *
  * Falling back on the chain as a whole whenever any fetch failed let a withdrawn leaf switch
  * its own revocation off: its well-known URL is its own to make time out, and a fresh

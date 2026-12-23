@@ -117,9 +117,9 @@ internal class FederationDocuments(
  * What a fetcher's [failure] to bring back [what] means for the chain.
  *
  * [FederationDocumentNotFoundException] is the federation's answer — for a subordinate
- * statement, the way a superior withdraws, that is revokes, an entity. A refusal of the
- * fetcher's own and an interrupt end the evaluation: the federation was not asked, for a reason
- * that is on this side. Any other exception means that no answer came back:
+ * statement, the way a superior withdraws, that is revokes, an entity. An interrupt
+ * ends the evaluation, and a refusal of the fetcher's own is [NotAsked]: the federation was not
+ * asked, for a reason that is on this side. Any other exception means that no answer came back:
  * [FederationUnreachable]. An error, out of memory for one, is none of these and stays as it is.
  */
 private fun failureFor(
@@ -131,7 +131,7 @@ private fun failureFor(
         failure is FederationDocumentNotFoundException -> TrustFailure("the federation does not publish $what")
         wasInterrupted(failure) -> EvaluationOver("the evaluation was interrupted while fetching $what")
         causesOf(failure).any { it is LookupSlotsTakenException || it is UnusableUrlException } ->
-            EvaluationOver("the fetcher refused to ask for $what")
+            NotAsked("the fetcher refused to ask for $what")
         else -> FederationUnreachable("cannot fetch $what")
     }
 

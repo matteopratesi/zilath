@@ -17,6 +17,7 @@
 package dev.zilath.verifier.trust
 
 import com.nimbusds.jose.jwk.Curve
+import com.nimbusds.jose.jwk.ECKey
 import com.nimbusds.jose.jwk.gen.ECKeyGenerator
 import com.sun.net.httpserver.HttpServer
 import dev.zilath.verifier.core.InternalZilathApi
@@ -30,6 +31,7 @@ import dev.zilath.verifier.trust.FederationFixtures.anchorKey
 import dev.zilath.verifier.trust.FederationFixtures.clock
 import dev.zilath.verifier.trust.FederationFixtures.encode
 import dev.zilath.verifier.trust.FederationFixtures.inputFor
+import dev.zilath.verifier.trust.FederationFixtures.intermediateKey
 import dev.zilath.verifier.trust.FederationFixtures.intermediatedFederation
 import dev.zilath.verifier.trust.FederationFixtures.jwksClaim
 import dev.zilath.verifier.trust.FederationFixtures.leafFederationKey
@@ -43,6 +45,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.UnknownHostException
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -117,6 +120,12 @@ class FederationHostsTest {
     private val anchorId = "http://localhost:${server.address.port}"
     private val issuerId = "http://$LOOPBACK:${server.address.port}/issuer"
 
+    /** Under the anchor, for an issuer that is not directly under it. */
+    private val intermediateId = "$anchorId/intermediate"
+
+    /** The superiors the issuer lists. */
+    private var superiors = listOf(anchorId)
+
     /** Whether the anchor still vouches for the issuer. */
     @Volatile
     private var withdrawn = false
@@ -125,14 +134,19 @@ class FederationHostsTest {
         val documents =
             mapOf(
                 "/issuer/.well-known/openid-federation" to { configurationOfIssuer() },
-                "/.well-known/openid-federation" to {
-                    signedStatement(anchorKey, anchorId, anchorId) {
-                        claim("jwks", jwksClaim(anchorKey))
-                        val endpoint = mapOf("federation_fetch_endpoint" to "$anchorId/fetch")
-                        claim("metadata", mapOf("federation_entity" to endpoint))
+                "/.well-known/openid-federation" to { configurationOfSuperior(anchorId, anchorKey) },
+                "/fetch?sub=${encode(issuerId)}" to { statementAboutIssuer().takeUnless { withdrawn } },
+                "/intermediate/.well-known/openid-federation" to {
+                    configurationOfSuperior(intermediateId, intermediateKey)
+                },
+                "/intermediate/fetch?sub=${encode(issuerId)}" to {
+                    signedStatement(intermediateKey, intermediateId, issuerId) {
+                        claim("jwks", jwksClaim(leafFederationKey))
                     }
                 },
-                "/fetch?sub=${encode(issuerId)}" to { statementAboutIssuer().takeUnless { withdrawn } },
+                "/fetch?sub=${encode(intermediateId)}" to {
+                    signedStatement(anchorKey, anchorId, intermediateId) { claim("jwks", jwksClaim(intermediateKey)) }
+                },
             )
         server.createContext("/") { exchange ->
             val body = documents[exchange.requestURI.toString()]?.invoke()?.toByteArray()
@@ -144,10 +158,19 @@ class FederationHostsTest {
         server.start()
     }
 
+    private fun configurationOfSuperior(
+        entityId: String,
+        key: ECKey,
+    ) = signedStatement(key, entityId, entityId) {
+        claim("jwks", jwksClaim(key))
+        claim("authority_hints", listOf(anchorId))
+        claim("metadata", mapOf("federation_entity" to mapOf("federation_fetch_endpoint" to "$entityId/fetch")))
+    }
+
     private fun configurationOfIssuer() =
         signedStatement(leafFederationKey, issuerId, issuerId) {
             claim("jwks", jwksClaim(leafFederationKey))
-            claim("authority_hints", listOf(anchorId))
+            claim("authority_hints", superiors)
             claim("metadata", mapOf("openid_credential_issuer" to FederationFixtures.credentialIssuerSection()))
         }
 
@@ -160,13 +183,17 @@ class FederationHostsTest {
         server.stop(0)
     }
 
-    @Test
-    fun `strangers whose hosts do not resolve turn away no issuer seen before, and revive none`() {
+    /**
+     * What [then] finds of an evaluator that has seen the issuer, while strangers hold every lookup
+     * for a name nobody has verified.
+     */
+    private fun whileStrangersHoldEveryLookup(then: (FederationTrustEvaluator) -> Unit) {
         serve()
         val held = CountDownLatch(LOOKUPS)
         val fetcher =
             HttpFederationFetcher(
                 loopbackFetcher(totalTimeout = Duration.ofSeconds(5)) { host ->
+                    if (host == GONE) throw UnknownHostException(host)
                     if (host.endsWith(".example")) {
                         held.countDown()
                         release.await()
@@ -183,18 +210,35 @@ class FederationHostsTest {
             assertThat(held.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue()
             assertThat(untrustedReason(seen.evaluate(inputFor("https://one-more.example"))))
                 .contains("the fetcher refused to ask")
-            assertThat(trustedKeyIds(seen.evaluate(inputFor(issuerId)))).containsExactly(TestVectors.issuerEcKey.keyID)
-            // Withdrawn, with a card from before: the anchor is reached, and says so.
-            withdrawn = true
-            val card = inputFor(issuerId, trustChain = listOf(configurationOfIssuer(), statementAboutIssuer()))
-            assertThat(untrustedReason(seen.evaluate(card))).contains("does not publish")
+            then(seen)
         } finally {
             strangers.shutdownNow()
         }
     }
 
+    @Test
+    fun `strangers whose hosts do not resolve turn away no issuer seen before, and revive none`() =
+        whileStrangersHoldEveryLookup { seen ->
+            assertThat(trustedKeyIds(seen.evaluate(inputFor(issuerId)))).containsExactly(TestVectors.issuerEcKey.keyID)
+            // Withdrawn, with a card from before: the anchor is reached, and says so.
+            withdrawn = true
+            val card = inputFor(issuerId, trustChain = listOf(configurationOfIssuer(), statementAboutIssuer()))
+            assertThat(untrustedReason(seen.evaluate(card))).contains("does not publish")
+        }
+
+    @Test
+    fun `nor do they turn away an issuer that still lists first a superior that is gone from DNS`() {
+        superiors = listOf("https://$GONE", intermediateId)
+        whileStrangersHoldEveryLookup { seen ->
+            assertThat(trustedKeyIds(seen.evaluate(inputFor(issuerId)))).containsExactly(TestVectors.issuerEcKey.keyID)
+        }
+    }
+
     private companion object {
         const val LOOPBACK = "127.0.0.1"
+
+        /** A name DNS says at once that nobody has. */
+        const val GONE = "gone.example"
 
         /** As many names nobody has verified as the fetcher looks up at a time. */
         const val LOOKUPS = 16
