@@ -126,9 +126,13 @@ class FetchFailureTest {
             assertThat(Thread.interrupted()).describedAs("%d", index).isTrue()
             assertThat(withdrawn.fetched).containsExactly(configurationUrl(LEAF_ID))
         }
-        for (wrapped in listOf(InterruptedIOException(), RuntimeException(InterruptedException()))) {
-            assertThat(untrustedReason(decide(LEAF_ID) { wrapped })).contains("interrupted while fetching")
-        }
+        // A fetcher that wrapped the exception and did not set the flag again, which throwing it clears.
+        assertThat(untrustedReason(decide(LEAF_ID) { RuntimeException(InterruptedException()) }))
+            .contains("interrupted while fetching")
+        assertThat(Thread.interrupted()).isTrue()
+        // This one says that a read was interrupted, not that the thread was.
+        assertThat(untrustedReason(decide(LEAF_ID) { InterruptedIOException() })).contains("interrupted while fetching")
+        assertThat(Thread.interrupted()).isFalse()
     }
 
     @Test

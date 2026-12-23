@@ -137,6 +137,9 @@ private class Climb(
         path: List<String>,
         links: List<Link>,
     ): ValidatedChain {
+        // Superiors that list one another make a path for every order they come in, however few
+        // documents that takes.
+        documents.requireTimeLeft()
         val configuration = documents.superiorConfiguration(superior, rules)
         return above(configuration, path + superior, links + documents.linkFrom(configuration, subject))
     }

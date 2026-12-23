@@ -82,18 +82,18 @@ through.
 
 Coming from **0.5.0**: recompile. `VerificationContext` gained a tenth parameter, with a
 default: Kotlin sources that call its constructor or `copy` compile as they did, Java
-sources have to pass it, and binaries do not link. A request with `claim_sets` now gets back
-the claims of one combination, the first that is satisfied, and no longer every claim that
-was satisfied. For an outcome read around the expiry of its transaction, expect `Expired`
-where 0.5.0 could still hand out the claims. A claims path for an SD-JWT VC may no longer
-index an array: use `null`, and name the elements in `values`. A requested object or array
-with all its content withheld is now `QUERY_NOT_SATISFIED`. `FederationTrustEvaluator` tries
-the other superiors an issuer lists when one does not lead to the anchor, and gives up after
-30 seconds, a new parameter. Transaction ids are 30 characters, for a `TransactionStore`
-that keeps them in a fixed width. The starter moves to Spring Boot 4.1.4 and raises Jackson
-to 3.1.10; an application built with Spring Boot's dependency management takes these
-versions from its own BOM, and has to do both itself. The changelog's 0.6.0 section has the
-details.
+sources have to pass it, and binaries do not link. A request with `claim_sets` now gets
+back the claims of one combination, the first that is satisfied, and no longer every claim
+that was satisfied. For an outcome read around the expiry of its transaction, expect
+`Expired` where 0.5.0 could still hand out the claims. A claims path for an SD-JWT VC may
+no longer index an array: use `null`, and name the elements in `values`. A requested object
+or array with all its content withheld is now `QUERY_NOT_SATISFIED`.
+`FederationTrustEvaluator` tries the other superiors an issuer lists when one does not lead
+to the anchor, and starts no new fetch after 30 seconds, a new parameter. Transaction ids
+are 30 characters, for a `TransactionStore` that keeps them in a fixed width. The starter
+moves to Spring Boot 4.1.4 and raises Jackson to 3.1.10; an application built with Spring
+Boot's dependency management takes these versions from its own BOM, and has to do both
+itself. The changelog's 0.6.0 section has the details.
 
 Coming from **0.4.0**: no API change, but less verifies. A signature is checked only under
 ES256, ES384, ES512, PS256, PS384 or PS512, and an RSA key only from 3072 bits, as IT-Wallet

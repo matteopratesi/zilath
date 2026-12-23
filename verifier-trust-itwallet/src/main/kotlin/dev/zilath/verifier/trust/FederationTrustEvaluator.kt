@@ -62,11 +62,12 @@ import java.time.Duration
  *    untrusted: nothing else is tried.
  *
  * An evaluation makes up to 12 fetches — more only when `maxChainLength` is above 6, up to one
- * walk of that length — never two of the same URL, and starts none once `maxEvaluationTime` is
- * over. When either runs out the issuer is untrusted, with `offlineFallback` too: a superior that
- * was not asked is not one that did not answer. The same goes for an interrupted thread, whose
- * interrupt flag stays set, and, when no other superior makes a valid chain, for a fetch the
- * fetcher refused to make (a [dev.zilath.verifier.core.LookupSlotsTakenException] or an
+ * walk of that length — never two of the same URL, and starts none, nor tries another superior,
+ * once `maxEvaluationTime` is over. When either runs out the issuer is untrusted, with
+ * `offlineFallback` too: a superior that was not asked is not one that did not answer. The same
+ * goes for an interrupted thread, whose interrupt flag stays set, and, when no other superior
+ * makes a valid chain, for a fetch the fetcher refused to make (a
+ * [dev.zilath.verifier.core.LookupSlotsTakenException] or an
  * [dev.zilath.verifier.core.UnusableUrlException]).
  *
  * With `offlineFallback` the evaluator also remembers the latest configuration each issuer's own
@@ -125,13 +126,14 @@ class FederationTrustEvaluator internal constructor(
      *   repeated for ten minutes for the same entities, and stops at 20 different sets of them in
      *   that time.
      * @param maxStatementLifetime the longest a subordinate statement may be valid for.
-     * @param maxEvaluationTime how long one evaluation may go on starting fetches: it ends at
-     *   most one fetch later. With `offlineFallback` it must leave room for one timeout of
-     *   [fetcher]'s for each host on the chain that does not answer: the issuer's, each
-     *   intermediate's and the anchor's. With less, an outage makes the issuer untrusted. The
-     *   default, thirty seconds, covers an issuer under one intermediate with
-     *   [HttpFederationFetcher], which takes ten at most for one document; give longer chains,
-     *   or a slower fetcher, more.
+     * @param maxEvaluationTime how long one evaluation may go on starting fetches and trying
+     *   superiors: it ends at most one fetch later. With `offlineFallback` it must leave room for
+     *   one timeout of [fetcher]'s for each host that does not answer: the issuer's, each
+     *   intermediate's and the anchor's, and those of the other superiors they list, which are
+     *   tried before the carried chain is. With less, an outage makes the issuer untrusted. The
+     *   default, thirty seconds, covers an issuer under one intermediate, with no other superior
+     *   listed, and [HttpFederationFetcher], which takes ten at most for one document; give more
+     *   for longer chains, other superiors or a slower fetcher.
      */
     @Suppress("LongParameterList") // Settings, each independent of the others and with a default.
     constructor(

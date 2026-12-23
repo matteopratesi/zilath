@@ -58,11 +58,12 @@ class EvaluationLimitsTest {
     private fun superior(
         entityId: String,
         superiors: List<String> = listOf(ANCHOR_ID),
+        fetchEndpoint: String = "$entityId/fetch",
     ) = ECKeyGenerator(Curve.P_256).keyID("superior").generate().let { key ->
         signedStatement(key, entityId, entityId) {
             claim("jwks", jwksClaim(key))
             claim("authority_hints", superiors)
-            claim("metadata", mapOf("federation_entity" to mapOf("federation_fetch_endpoint" to "$entityId/fetch")))
+            claim("metadata", mapOf("federation_entity" to mapOf("federation_fetch_endpoint" to fetchEndpoint)))
         }
     }
 
@@ -134,6 +135,29 @@ class EvaluationLimitsTest {
         assertThat(untrustedReason(evaluatorOver(sprawling).evaluate(inputFor())))
             .contains("needs more than 12 documents")
         assertThat(sprawling.fetched).hasSize(12).doesNotHaveDuplicates()
+    }
+
+    @Test
+    fun `the time is over for a walk that has every document too`() {
+        // Entities that are each under all the others, never under the anchor, and that share one
+        // fetch endpoint: few documents, and a path for every order of them.
+        val hosts = List(9) { "https://superior$it.example" }
+        val circling = ScriptedFederation().publishes(LEAF_ID, leafUnder(hosts))
+        hosts.forEach { host ->
+            circling.publishes(host, superior(host, hosts, fetchEndpoint = "https://shared.example/fetch"))
+        }
+        (hosts + LEAF_ID).forEach { circling.vouches("https://shared.example", it, superior(it)) }
+        // A millisecond passes each time the evaluator looks at the clock.
+        var looks = 0L
+        val evaluator =
+            FederationTrustEvaluator(
+                circling,
+                ChainRules(anchorConfig(), clock, maxChainLength = hosts.size + 2),
+                offlineFallback = false,
+                nanoTime = { Duration.ofMillis(looks++).toNanos() },
+            )
+        assertThat(untrustedReason(evaluator.evaluate(inputFor()))).contains("did not complete within PT30S")
+        assertThat(circling.fetched).hasSize(2 * hosts.size + 2).doesNotHaveDuplicates()
     }
 
     @Test

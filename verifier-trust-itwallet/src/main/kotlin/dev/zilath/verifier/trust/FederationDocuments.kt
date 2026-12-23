@@ -34,7 +34,8 @@ import java.util.concurrent.TimeoutException
  * no URL is fetched twice and a host that is down is waited for once. No fetch starts once
  * [ChainRules.maxEvaluationTime] is over, by [nanoTime], or after [MAX_FETCHES] of them — or
  * those of one walk of the longest chain the rules allow, when that takes more. Either limit
- * ends the evaluation: see [EvaluationOver].
+ * ends the evaluation: see [EvaluationOver]. What is remembered here is free to ask for again,
+ * so a walk that may do so without end asks for the time itself: see [requireTimeLeft].
  */
 internal class FederationDocuments(
     private val fetcher: FederationFetcher,
@@ -107,6 +108,11 @@ internal class FederationDocuments(
         if (outcomes.size >= maxFetches) {
             throw EvaluationOver("the trust evaluation needs more than $maxFetches documents")
         }
+        requireTimeLeft()
+    }
+
+    /** Ends the evaluation once its time is over. */
+    fun requireTimeLeft() {
         if (nanoTime() - startedAt >= TimeUnit.NANOSECONDS.convert(rules.maxEvaluationTime)) {
             throw EvaluationOver("the trust evaluation did not complete within ${rules.maxEvaluationTime}")
         }
@@ -141,10 +147,9 @@ private fun failureFor(
  * interrupted, for the caller to see.
  */
 private fun wasInterrupted(failure: Exception): Boolean {
-    // Throwing it cleared the flag.
-    if (failure is InterruptedException) Thread.currentThread().interrupt()
-    return Thread.currentThread().isInterrupted ||
-        causesOf(failure).any { it is InterruptedException || it is InterruptedIOException }
+    // Throwing it cleared the flag, and a fetcher that wrapped it may not have set it again.
+    if (causesOf(failure).any { it is InterruptedException }) Thread.currentThread().interrupt()
+    return Thread.currentThread().isInterrupted || causesOf(failure).any { it is InterruptedIOException }
 }
 
 /** [failure] and its causes, which a fetcher that wraps another may add to, down to a timeout if there is one. */
