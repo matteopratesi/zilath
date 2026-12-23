@@ -122,7 +122,9 @@ that can silently let something through.
   document, presented over OpenID4VP, and hands over the requested elements the issuer signed and
   nothing else. `X509TrustAnchor` and `X509TrustEvaluator` are issuer trust by path validation to
   a configured list of certificates, which holds a path to the path length and the name
-  constraints of the certificate it ends at. A document with a `status` is rejected, since no
+  constraints of the certificate it ends at. What a response may cost before its issuer is trusted
+  is bounded: 8 certificates, 32 levels of CBOR, 32 labels in a COSE header, no array, map or tag
+  as a map key. A document with a `status` is rejected, since no
   status is checked for an mdoc yet. **Not released**: the module is not part of any published
   version.
 - `PresentationRequest` accepts a DCQL query for an mdoc (`mso_mdoc`), which it used to refuse.

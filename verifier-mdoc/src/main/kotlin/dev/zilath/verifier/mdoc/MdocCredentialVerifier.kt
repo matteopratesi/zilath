@@ -42,10 +42,12 @@ import java.util.Base64
  * 1. the context says what the response answers: [VerificationContext.mdocBinding], and
  *    [VerificationContext.requestedClaims] with every path a namespace and an element. Without
  *    them the rejection is [RejectionReason.INTERNAL_ERROR], since the fault is the caller's;
- * 2. the presentation is within [VerificationContext.presentationLimits], before it is decoded;
- * 3. it is base64url, of at most `maxDeviceResponseBytes` bytes, and CBOR with no map key sent
- *    twice, none that is an array, a map or a tag, and no more than 32 arrays, maps and tags one
- *    inside another, the embedded CBOR included, nor a COSE header of more than 32 labels;
+ * 2. the presentation is no longer than the `maxLength` of
+ *    [VerificationContext.presentationLimits], before it is decoded;
+ * 3. it is base64url, of at most `maxDeviceResponseBytes` bytes, and CBOR with every integer and
+ *    length in its shortest form, no map key sent twice, none that is an array, a map or a tag, no
+ *    more than 32 arrays, maps and tags one inside another, the embedded CBOR included, nor a COSE
+ *    header of more than 32 labels;
  * 4. it is a DeviceResponse version "1.0" with status 0 and one document, whose Mobile Security
  *    Object is version "1.0" too;
  * 5. the document carries from one to 8 certificates of its issuer, and the issuer signature and
@@ -73,6 +75,8 @@ import java.util.Base64
  * - [VerificationContext.expectedAudiences], [VerificationContext.expectedVcts] and
  *   [VerificationContext.keyBindingMaxAge] are not read: the device signature is over the request
  *   itself, and the type requested is that of the binding;
+ * - the other two of [VerificationContext.presentationLimits], which are about disclosures, are
+ *   not read either;
  * - [VerificationContext.statusChecker] is never asked;
  * - the validity of the document has no tolerance for a clock that is behind or ahead, and no
  *   ceiling on how far it may reach.
@@ -83,9 +87,16 @@ import java.util.Base64
  * The certificates the document carries also have to pass the validation of the mdoc library
  * underneath, whatever the evaluator says of them. Not supported: a chain with a critical extension
  * other than key usage, basic constraints, extended key usage and subject alternative name in any
- * of its certificates. That includes a CA with name constraints, which RFC 5280 has marked critical.
+ * of its certificates, which includes a CA with name constraints, since RFC 5280 has them marked
+ * critical; a CA certificate without a key usage, or with a brainpool key; a certificate signed
+ * with RSASSA-PSS that is sent with the one above it; a self-issued certificate of a key rollover
+ * under a root whose path length leaves no room for it, though RFC 5280 does not count it.
  * Such a document is rejected with [RejectionReason.INVALID_ISSUER_SIGNATURE] even when the
- * evaluator trusts its issuer, and no choice of anchor changes that.
+ * evaluator trusts its issuer, and no choice of anchor changes that. What concerns the
+ * certificates above the signer's is avoided by an issuer that sends the signer's alone.
+ *
+ * Nor is a Mobile Security Object whose `keyAuthorizations` is present and empty: it is rejected
+ * with [RejectionReason.MALFORMED].
  *
  * Every rejection's `detail` is one of the fixed `MdocPhrases`, except the reason the evaluator
  * gives for not trusting an issuer, which is cut and made printable. An exception about the

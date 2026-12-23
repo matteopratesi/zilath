@@ -72,6 +72,9 @@ import java.util.Date
  *
  * A signer pinned on its own has no path below it: nothing applies.
  *
+ * A CA whose key is on a curve the JDK does not have, such as the brainpool ones, cannot vouch for
+ * a path: pin the signer instead.
+ *
  * Never throws: whatever goes wrong, an empty chain, a certificate that does not decode, a
  * path that does not validate, is [TrustDecision.Untrusted] with a fixed phrase. The decision
  * carries the signer's key as the only issuer key, and the [X509TrustAnchor.docTypes] of the
