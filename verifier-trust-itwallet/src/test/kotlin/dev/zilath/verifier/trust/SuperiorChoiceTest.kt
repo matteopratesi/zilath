@@ -277,8 +277,8 @@ class SuperiorChoiceTest {
 
     @Test
     fun `with offline fallback the superiors are asked from the anchor down`() {
-        // The issuer and the intermediate are silent, which takes all the time there is: the
-        // anchor, which answers at once, has to be asked before the intermediate is.
+        // The issuer and the intermediate are silent: the anchor, which answers at once, is asked
+        // before the time the intermediate takes.
         leafLists(INTERMEDIATE_ID)
         federation.goesSilent(LEAF_ID).goesSilent(INTERMEDIATE_ID)
         assertThat(trustedKeyIds(decide(intermediatedChain(), offlineFallback = true))).containsExactly(issuerKid)

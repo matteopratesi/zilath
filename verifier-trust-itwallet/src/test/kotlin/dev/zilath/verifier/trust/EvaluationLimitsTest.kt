@@ -20,12 +20,14 @@ import com.nimbusds.jose.jwk.Curve
 import com.nimbusds.jose.jwk.gen.ECKeyGenerator
 import dev.zilath.verifier.core.TestVectors
 import dev.zilath.verifier.trust.FederationFixtures.ANCHOR_ID
+import dev.zilath.verifier.trust.FederationFixtures.INTERMEDIATE_ID
 import dev.zilath.verifier.trust.FederationFixtures.LEAF_ID
 import dev.zilath.verifier.trust.FederationFixtures.anchorConfig
 import dev.zilath.verifier.trust.FederationFixtures.anchorConfiguration
 import dev.zilath.verifier.trust.FederationFixtures.anchorKey
 import dev.zilath.verifier.trust.FederationFixtures.clock
 import dev.zilath.verifier.trust.FederationFixtures.inputFor
+import dev.zilath.verifier.trust.FederationFixtures.intermediatedChain
 import dev.zilath.verifier.trust.FederationFixtures.jwksClaim
 import dev.zilath.verifier.trust.FederationFixtures.leafFederationKey
 import dev.zilath.verifier.trust.FederationFixtures.offlineChain
@@ -65,13 +67,16 @@ class EvaluationLimitsTest {
     }
 
     @Test
-    fun `with the issuer's host and the anchor's dead the chain a genuine card carries is trusted in time`() {
-        // Each is waited for as long as half of the evaluation may take: there is no time to ask
-        // either of them twice.
+    fun `with every host of the chain dead a genuine card is trusted in time`() {
+        // The issuer's, the intermediate's and the anchor's are waited for as long as the library's
+        // fetcher does, which takes all the time there is: none can be asked twice.
         val outage = ScriptedFederation()
-        val decision = evaluatorOver(outage, offlineFallback = true).evaluate(carried)
-        assertThat(trustedKeyIds(decision)).containsExactly(issuerKid)
-        assertThat(outage.fetched).containsExactly(configurationUrl(LEAF_ID), configurationUrl(ANCHOR_ID))
+        val card = inputFor(trustChain = intermediatedChain())
+        assertThat(trustedKeyIds(evaluatorOver(outage, offlineFallback = true).evaluate(card)))
+            .containsExactly(issuerKid)
+        assertThat(outage.fetched)
+            .containsExactly(configurationUrl(LEAF_ID), configurationUrl(ANCHOR_ID), configurationUrl(INTERMEDIATE_ID))
+        assertThat(Duration.ofNanos(outage.now)).isEqualTo(DEFAULT_MAX_EVALUATION_TIME)
     }
 
     @Test
@@ -97,9 +102,9 @@ class EvaluationLimitsTest {
             ScriptedFederation
                 .direct()
                 .withdraws(ANCHOR_ID, LEAF_ID)
-                .publishes(LEAF_ID, leafUnder(listOf("https://slow1.example", "https://slow2.example")))
+                .publishes(LEAF_ID, leafUnder(List(3) { "https://slow$it.example" }))
         assertThat(untrustedReason(evaluatorOver(wandering, offlineFallback = true).evaluate(carried)))
-            .contains("did not complete within PT20S")
+            .contains("did not complete within PT30S")
         assertThat(wandering.fetched).doesNotContain(configurationUrl(ANCHOR_ID))
     }
 
@@ -112,9 +117,9 @@ class EvaluationLimitsTest {
                 throw FederationDocumentNotFoundException()
             }
         }
-        assertThat(untrustedReason(evaluatorOver(slow).evaluate(inputFor()))).contains("did not complete within PT20S")
-        // Started at 0, 8 and 16 seconds; the last one ends four seconds past the limit.
-        assertThat(slow.fetched).containsExactlyElementsOf(listOf(LEAF_ID).plus(hosts.take(3)).map(::configurationUrl))
+        assertThat(untrustedReason(evaluatorOver(slow).evaluate(inputFor()))).contains("did not complete within PT30S")
+        // Started at 0, 8, 16 and 24 seconds; the last one ends two seconds past the limit.
+        assertThat(slow.fetched).containsExactlyElementsOf(listOf(LEAF_ID).plus(hosts.take(4)).map(::configurationUrl))
     }
 
     @Test

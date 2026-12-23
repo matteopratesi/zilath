@@ -16,6 +16,7 @@
  */
 package dev.zilath.verifier.trust
 
+import dev.zilath.verifier.core.HttpDocumentFetcher
 import dev.zilath.verifier.trust.FederationFixtures.encode
 import java.time.Duration
 
@@ -72,8 +73,8 @@ internal class ScriptedFederation : FederationFetcher {
     fun goesSilent(entityId: String) = apply { answers.keys.removeIf { it.startsWith("$entityId/") } }
 
     companion object {
-        /** How long a host that does not answer is waited for: half of the default evaluation time. */
-        val SILENCE: Duration = DEFAULT_MAX_EVALUATION_TIME.dividedBy(2)
+        /** How long a host that does not answer is waited for: as long as the library's fetcher does at most. */
+        val SILENCE: Duration = HttpDocumentFetcher.DEFAULT_TOTAL_TIMEOUT
 
         fun configurationUrl(entityId: String) = "$entityId/.well-known/openid-federation"
 

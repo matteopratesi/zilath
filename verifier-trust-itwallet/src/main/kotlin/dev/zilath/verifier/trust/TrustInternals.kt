@@ -218,10 +218,13 @@ internal val DEFAULT_MAX_STATEMENT_LIFETIME: Duration = Duration.ofHours(MAX_STA
 
 private const val MAX_STATEMENT_LIFETIME_HOURS = 24L
 
-/** Twice what the library's fetcher takes at most for one document. */
+/**
+ * Three times what the library's fetcher takes at most for one document: an outage in which the
+ * leaf, one intermediate and the anchor do not answer.
+ */
 internal val DEFAULT_MAX_EVALUATION_TIME: Duration = Duration.ofSeconds(MAX_EVALUATION_SECONDS)
 
-private const val MAX_EVALUATION_SECONDS = 20L
+private const val MAX_EVALUATION_SECONDS = 30L
 
 /**
  * A provided chain whose shape has been checked, ends at the configured anchor and passes
