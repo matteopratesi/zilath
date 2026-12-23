@@ -51,8 +51,8 @@ import javax.net.ssl.SSLSocketFactory
  * for the name — its SNI, and the certificate verified against it.
  *
  * The request is one HTTP/1.1 GET of at most 8 KiB, and no redirect is followed: a redirect is
- * a failure. The connection must be made within [connectTimeout], and the whole fetch — the
- * name lookup, the connection, the TLS handshake, the response — must complete within
+ * a failure. A URL longer than that is refused before anything is done with it. The connection
+ * must be made within [connectTimeout], and the whole fetch — the name lookup, the connection, the TLS handshake, the response — must complete within
  * [totalTimeout]: when that is over the socket is closed under whatever the fetch is waiting
  * for, so a server that sends a byte now and then, or stops reading, holds it no longer. A body
  * longer than [maxResponseBytes] is refused as it arrives, before it is held whole. Only a 200 is
@@ -132,12 +132,18 @@ class HttpDocumentFetcher internal constructor(
 
     /**
      * The body served at [uri], decoded as UTF-8. Throws [DocumentNotFoundException] on a 404
-     * or a 410, and an [IOException] on any other failure — a refused destination among them.
+     * or a 410, and an [IOException] on any other failure — a refused destination among them,
+     * and [UnusableUrlException] for a URL that is refused whatever the server would answer.
      */
     @OptIn(InternalZilathApi::class)
     override fun fetch(uri: String): String {
+        // Before anything reads the URL: writing it in ASCII, as the request does, normalizes it,
+        // and the time that takes grows with the square of a run of combining marks. The ASCII
+        // form is never shorter than the URL, so no request that fits is refused here.
+        if (uri.length > MAX_REQUEST_BYTES) throw requestTooLong()
         val deadline = FetchDeadline(totalTimeout)
-        val target = usableHttpsUriOrNull(uri) ?: throw IOException("refused: not a URL this fetcher dereferences")
+        val target =
+            usableHttpsUriOrNull(uri) ?: throw UnusableUrlException("refused: not a URL this fetcher dereferences")
         val pinned = PinnedTarget(target, acceptedAddresses(target, deadline))
         val response = pinnedGet(pinned, tls, connectTimeout, deadline, maxResponseBytes)
         return when (val status = response.status) {
@@ -198,6 +204,14 @@ class HttpDocumentFetcher internal constructor(
 
 /** Thrown by [HttpDocumentFetcher] when the server answers that there is no such document. */
 class DocumentNotFoundException(
+    message: String,
+) : IOException(message)
+
+/**
+ * Thrown by [HttpDocumentFetcher] for a URL it does not dereference whatever the server would
+ * answer: one outside the library's shape rule, or too long for a request.
+ */
+class UnusableUrlException(
     message: String,
 ) : IOException(message)
 

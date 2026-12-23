@@ -249,6 +249,18 @@ class HttpDocumentFetcherTest {
     }
 
     @Test
+    fun `a URL longer than a request is refused before anything is done with it`() {
+        // Combining marks of alternating classes, which a normalizer sorts: at this length the
+        // ASCII form of the URL alone would cost a core for tens of milliseconds, and at a
+        // megabyte for minutes.
+        val marks = "\u0301\u0327".repeat(MAX_REQUEST_BYTES / 2)
+        assertThatThrownBy { fetcher().fetch("https://public.example/$marks") }
+            .isInstanceOf(UnusableUrlException::class.java)
+            .hasMessage("refused: a request longer than 8192 bytes")
+        assertThat(resolved).isEmpty()
+    }
+
+    @Test
     fun `loopback alone refuses a name that resolves anywhere else`() {
         val loopbackOnly = fetcher(destinations = HttpDocumentFetcher.Destinations.LOOPBACK)
         assertThat(loopbackOnly.fetch("$base/document")).isEqualTo("the document")
@@ -271,7 +283,7 @@ class HttpDocumentFetcherTest {
         )) {
             assertThatThrownBy { fetcher().fetch(url) }
                 .describedAs(url)
-                .isInstanceOf(IOException::class.java)
+                .isInstanceOf(UnusableUrlException::class.java)
                 .hasMessage("refused: not a URL this fetcher dereferences")
         }
         assertThat(resolved).isEmpty()

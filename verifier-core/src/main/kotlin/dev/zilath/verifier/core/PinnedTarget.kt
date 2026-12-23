@@ -90,7 +90,7 @@ private fun requestFor(target: URI): ByteArray {
     // java.net.URI refuses whitespace and control characters, so none can reach the request
     // line; the check keeps that true whatever produced the URI.
     if ("$requestTarget$host".any { it.isWhitespace() || it.isISOControl() }) {
-        throw IOException("refused: the URL cannot be written into a request")
+        throw UnusableUrlException("refused: the URL cannot be written into a request")
     }
     val request =
         (
@@ -100,9 +100,11 @@ private fun requestFor(target: URI): ByteArray {
                 "Connection: close\r\n" +
                 "\r\n"
         ).toByteArray(Charsets.US_ASCII)
-    if (request.size > MAX_REQUEST_BYTES) throw IOException("refused: a request longer than $MAX_REQUEST_BYTES bytes")
+    if (request.size > MAX_REQUEST_BYTES) throw requestTooLong()
     return request
 }
+
+internal fun requestTooLong() = UnusableUrlException("refused: a request longer than $MAX_REQUEST_BYTES bytes")
 
 /**
  * A socket to the first of [pinned]'s addresses that accepts within [connectTimeout] — and
@@ -204,7 +206,7 @@ private const val HTTP_PORT = 80
 private const val HTTPS_PORT = 443
 
 /** Far more than a federation or status list URL needs, and far less than [SEND_BUFFER_BYTES]. */
-private const val MAX_REQUEST_BYTES = 8 * 1024
+internal const val MAX_REQUEST_BYTES = 8 * 1024
 
 /** Room for a whole request, TLS record overhead included, in the socket's send buffer. */
 private const val SEND_BUFFER_BYTES = 32 * 1024
