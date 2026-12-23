@@ -39,12 +39,13 @@ echo
 
 # 1. Every deployable file belongs to the version being released. Asserting the expected
 #    version POSITIVELY, rather than excluding one known-old one, is what catches the
-#    version nobody thought to exclude.
+#    version nobody thought to exclude. Both the folder and the file name must carry exactly
+#    this version: looking for it anywhere in the name took 0.6.0-SNAPSHOT for 0.6.0.
 echo "1. every artifact belongs to $VERSION"
 while IFS= read -r f; do
     [ -n "$f" ] || continue
-    case "$(basename "$f")" in
-        *"$VERSION"*) ;;
+    case "$f" in
+        dev/zilath/*/"$VERSION"/*-"$VERSION"[-.]*) ;;
         *) note "unexpected version: $f" ;;
     esac
 done <<EOF
