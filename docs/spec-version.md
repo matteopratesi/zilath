@@ -22,6 +22,18 @@
   absorbed behind the WalletProfile seam.
 - All profile decisions (request/response modes, trust chain format, credential formats)
   MUST be taken against this version. Upgrading the target version is a logged decision.
+- **Age verification: the EU Age Verification Profile**, Annex A of the Age Verification
+  Solution's technical specification
+  (https://ageverification.dev/av-doc-technical-specification/docs/annexes/annex-A/annex-A-av-profile/),
+  as read on 2026-12-18; the annex carries no version number. `AgeVerificationFlow` follows it,
+  over OpenID4VP 1.0: the `redirect_uri` client identifier prefix (§5.9.3), DCQL for `mso_mdoc`
+  and the session transcript of a request by redirect (Appendix B.2.6.1). Where the profile is
+  silent on what a relying party answers the wallet, the guide "Technical Integration: AltID",
+  version 1.0.2, is followed.
+- **ISO/IEC 18013-5** is not freely available and has not been read for this library: what it asks
+  of an mdoc is applied through Multipaz 0.103.0, and by the checks `MdocCredentialVerifier`
+  documents, which come from OpenID4VP, the profile and the guide.
+
 ## RP flow requirements of v1.4.x (recorded against v1.4.5)
 
 - `response_mode=direct_post.jwt` is MANDATORY for both same-device and cross-device flows:

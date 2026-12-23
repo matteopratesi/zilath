@@ -35,6 +35,8 @@ the default, mandates `direct_post.jwt`: the response is a JWE (ECDH-ES + A256GC
 unreadable to anything between wallet and verifier. `ArfBaselineProfile` uses plain
 `direct_post`, so on that profile the presentation is protected by TLS alone, exactly like
 any other form post. If you switch profiles, this is the property you are switching.
+`AgeVerificationFlow` has no choice to offer: the EU Age Verification Profile posts the
+response in plain, under TLS alone.
 
 The credential itself — the issuer-signed JWT, the disclosures, the key-binding JWT — is
 never written down. It exists as a local variable for the duration of one call and is
@@ -52,6 +54,18 @@ presentation, whatever the query asks; the verifier leaves it out of the outcome
 cannot stop it arriving. And if a wallet discloses more than the query asked for, the
 surplus is dropped before the outcome is returned: what reaches you is what you asked
 for, whatever the wallet sent.
+
+**An age verification hands over one value.** With the request `forAgeOver(18)` builds,
+`AgeVerificationFlow` asks an mdoc for `age_over_18`, and what reaches you is
+`{"eu.europa.ec.av.1": {"age_over_18": true}}`, or `false`: no `iss` and no `vct`, which an mdoc
+does not have. The rest of the document stays in the verifier, although it is there: the
+holder's device key and the issuer's signature, either of which would link two presentations of
+one document; salted digests of the elements that were not disclosed; and the dates. The last
+day of validity can be the holder's birthday, since an issuer may end a Proof of Age on the day
+it stops being accurate, as AltID's guide says it does (2.2.2). Neither an outcome nor a
+rejection `detail` carries any of these. That the value is a boolean is up to the issuer you
+trust: the verifier does not check it, and a text or a number the issuer signed would reach you
+as such. Compare it with `true`, as the README does, and nothing else passes.
 
 ## 3. What is retained, and for how long
 
@@ -77,11 +91,12 @@ this — it returns an enum, and the `detail` for a status failure is written he
 
 So: the presentation is not retained, the claims and the diagnostic text briefly are. No
 read returns them after the transaction's `expiresAt` (creation plus
-`RelyingPartyConfiguration.transactionTimeToLive`, five minutes by default, one hour at
-most), on any store: past it a verified outcome reads `Expired`, a rejection keeps its
-reason without its detail. The default `InMemoryTransactionStore` holds them in the process
-heap and redacts the entry within 30 seconds of expiry, even in an idle process, then
-removes it a minute later. They are never written to disk by this library.
+`transactionTimeToLive` of `RelyingPartyConfiguration` or `AgeVerificationConfiguration`, five
+minutes by default, one hour at most), on any store: past it a verified outcome reads
+`Expired`, a rejection keeps its reason without its detail. The default
+`InMemoryTransactionStore` holds them in the process heap and redacts the entry within 30
+seconds of expiry, even in an idle process, then removes it a minute later. They are never
+written to disk by this library.
 
 **If you plug in a shared store** — Redis, a database, anything that outlives the
 process — you are putting those claims on that infrastructure, and it becomes part of your
@@ -127,7 +142,9 @@ retention rules in §6, because a receipt linked to a person is still personal d
   Same-device, the token that reads is handed to the browser that came back from the
   wallet, and the one that started the transaction stops reading, so a transaction started
   by one party and completed by someone else's wallet never shows that person's claims to
-  the party who started it (SECURITY.md, boundary 2).
+  the party who started it (SECURITY.md, boundary 2). Cross-device there is no such return,
+  and in an age verification there never is: whoever started the transaction reads the outcome,
+  whoever answered it (boundary 5).
 - **No counters, no history, no profiles.** There is no per-person state of any kind, not
   even for abuse prevention. That is a deliberate refusal, not an omission.
 - **Rejection reasons are coarse by design.** `RejectionReason` is a small enum of outcome
@@ -142,7 +159,8 @@ retention rules in §6, because a receipt linked to a person is still personal d
   between wallet and verifier. Each transaction publishes an encryption key of its own,
   whose private half leaves the store when the response arrives, so a response captured
   today cannot be read with a key stolen later. This is a property of that profile, not of
-  the library — `ArfBaselineProfile` posts in the clear over TLS.
+  the library — `ArfBaselineProfile` and `AgeVerificationFlow` have the response posted in the
+  clear over TLS.
 
 ## 5. Known limits
 
@@ -265,7 +283,8 @@ Zilath handles the cryptography and the minimisation. It does not handle your ob
 | Nothing is handed out past expiry | `verifier-openid4vp/.../Expiry.kt` |
 | Detail is kept server-side | `verifier-spring-boot-starter/.../OpenId4VpController.kt` |
 | Nonce single use, replay rejected | `verifier-openid4vp/.../TransactionLifecycle.kt` |
-| No outbound calls to the project | grep the four library modules for sockets and HTTP clients: the only connection they open is `HttpDocumentFetcher`'s (`verifier-core/.../PinnedTarget.kt`), to the URL it is handed. Every network access goes through `FederationFetcher` and `StatusListFetcher`, interfaces you inject — that class, `HttpFederationFetcher` over it, or your own. (The `demo-checkout` app makes HTTP calls of its own too — its federation documents through `HttpFederationFetcher`, its status lists through `HttpDocumentFetcher`, and its simulated wallet's to the verifier; it is an example, not a published artifact.) |
+| An age verification hands over the requested elements and nothing else of the mdoc | `verifier-mdoc/.../MdocCredentialVerifier.kt` |
+| No outbound calls to the project | grep the five library modules for sockets and HTTP clients: the only connection they open is `HttpDocumentFetcher`'s (`verifier-core/.../PinnedTarget.kt`), to the URL it is handed. Every network access goes through `FederationFetcher` and `StatusListFetcher`, interfaces you inject — that class, `HttpFederationFetcher` over it, or your own. (The `demo-checkout` app makes HTTP calls of its own too — its federation documents through `HttpFederationFetcher`, its status lists through `HttpDocumentFetcher`, and its simulated wallet's to the verifier; it is an example, not a published artifact.) |
 
 ## References
 

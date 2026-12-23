@@ -41,7 +41,8 @@ back.
 ## Scope
 
 The library modules are in scope: `verifier-core`, `verifier-openid4vp`,
-`verifier-trust-itwallet`, `verifier-spring-boot-starter`.
+`verifier-trust-itwallet`, `verifier-spring-boot-starter`, and `verifier-mdoc`, which is not
+in a release yet.
 
 `demo-checkout` is a demonstration application, **not** production software, and is
 explicitly out of scope. Findings there are still welcome as ordinary issues. What it does
@@ -119,6 +120,32 @@ are not bugs; a report about them will be closed with a pointer here.
    withdrawn counts as a revocation; with `offlineFallback = true`, a statement that cannot
    be fetched is taken from the chain, and a withdrawal is missed for as long as the
    superior that withdrew it cannot be reached.
+5. **An age verification is about whoever answered, who may not be your customer.** First, what
+   it says of them is in the claim and not in the outcome: `Verified` means that the document
+   is genuine and answers this request, `age_over_18` may be `false`, and the application must let
+   somebody through only when it has read `true`. Then, whose age it is: the EU Age
+   Verification Profile, which `AgeVerificationFlow` follows, authenticates neither side of the
+   screen. The request is not signed, so the wallet knows who asks only by the address it
+   answers to; and nothing ties the answer to the browser that started. Whoever gets the link
+   or the QR code can answer it: an adult for a minor who sends it on, or the visitor of
+   another site that shows your link as its own. The library makes an answer good for one
+   transaction, once, and for the time to live, five minutes by default: a shorter one narrows
+   the window and closes nothing. The response is protected by TLS alone.
+6. **X.509 issuer trust is the list you configure, and nothing on it is checked for
+   revocation.** `X509TrustEvaluator` asks no CRL and no OCSP responder: to stop trusting a
+   signer, take it off the list. A CA on the list vouches for everyone it certifies, a web
+   server included, since nothing in the certificates tells a document signer from one. Where
+   the signer's certificate comes from a public CA, as AltID's production one does, put the
+   signer's own certificate on the list. `verifier-mdoc` checks no status of the document
+   either: one that carries a `status` is rejected.
+7. **An mdoc is held to the instant of your clock.** There is no tolerance: a server whose clock
+   is behind refuses a document that has just become valid, and one that is ahead refuses the
+   last moments of another. Keep it synchronised.
+8. **Multipaz, under `verifier-mdoc`, writes to standard output.** A document whose `status` is
+   malformed makes it log a warning before any signature is checked, so whoever answers a
+   transaction can write that line. Set `org.multipaz.util.Logger.logPrinter` to send it elsewhere,
+   and never set the `MULTIPAZ_DEBUG` environment variable in production: with it, the malformed
+   item is logged as well.
 
 ## Production readiness
 
@@ -155,6 +182,17 @@ verified from one end to the other against the production federation documents a
   and Nimbus JOSE+JWT refuses any JOSE header over 20,000, a limit that is not configurable.
   Such a card is rejected (`MALFORMED`, "issuer JWT header exceeds the parser limit"). The
   test's card carries no chain, which is resolved online.
+
+**Age verification has met one wallet, in its test environment.** The response the tests replay
+was made by the app "AltID StableTest", build 1.3.0, on 2026-12-18, and
+`verifier-mdoc/src/test/kotlin/dev/zilath/verifier/mdoc/AgeVerificationFlowEndToEndTest.kt`
+passes it through the flow and the verifier. That does not show:
+
+- **AltID in production.** Its issuer certificate is another one, issued by a public CA where
+  the test one is self-signed. No attestation signed under it has been through the library.
+- **any other wallet.** The other responses in the tests are built by the tests.
+- **an answer to a link this flow wrote.** The captured response answered a request of the same
+  shape, made by a trial server.
 
 ## Cryptographic review
 
@@ -215,6 +253,9 @@ The reports themselves are working notes and are not published. **None of the fo
 independent**: the same person wrote the code and audited it, which catches slips and
 cannot catch blind spots. The fourth, like the ones before it, was conducted with model
 assistance.
+
+`verifier-mdoc` and `AgeVerificationFlow` came after the fourth review, and none of the four
+covers them.
 
 **There has been no external review.** Until there is, treat this library as promising
 rather than proven, and say so to anyone who asks. If you are in a position to perform one,
