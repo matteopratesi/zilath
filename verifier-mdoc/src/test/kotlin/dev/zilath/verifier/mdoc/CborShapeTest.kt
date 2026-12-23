@@ -36,6 +36,7 @@ import org.multipaz.cbor.CborMap
 import org.multipaz.cbor.DataItem
 import org.multipaz.cbor.Simple
 import org.multipaz.cbor.Tagged
+import org.multipaz.cbor.Tstr
 import org.multipaz.cbor.toDataItem
 import org.multipaz.cose.CoseLabel
 import org.multipaz.cose.CoseNumberLabel
@@ -191,19 +192,51 @@ class CborShapeTest {
         flawed.forEach { assertRefusedBeforeTrust(it, MdocPhrases.TOO_MANY_LABELS) }
     }
 
+    /** A response whose device key has as many labels as [labels] says, its own among them. */
+    private fun withDeviceKeyOf(
+        labels: Int,
+        msoTag: Long = Tagged.ENCODED_CBOR,
+    ): CborMap =
+        wallet.deviceResponse(BINDING, NONCE, msoTag = msoTag, msoBytes = { mso ->
+            val keyInfo = mso.items.getValue(Tstr("deviceKeyInfo")) as CborMap
+            val key = LinkedHashMap((keyInfo.items.getValue(Tstr("deviceKey")) as CborMap).items)
+            (1..labels - key.size).forEach { key[(LABEL_BASE + it).toDataItem()] = 0.toDataItem() }
+            Cbor.encode(mso.with("deviceKeyInfo", keyInfo.with("deviceKey", CborMap(key, false))))
+        })
+
     @Test
     fun `the device key may have 32 labels and no more`() {
-        // Where the Mobile Security Object has it, inside the payload of the issuer signature.
-        fun checkKeyOf(labels: Int) {
-            val keyInfo = CborMap(mutableMapOf("deviceKey".toDataItem() to headerOf(labels)), false)
-            val payload = Bstr(Cbor.encode(CborMap(mutableMapOf("deviceKeyInfo".toDataItem() to keyInfo), false)))
-            val sign1 = CborArray(mutableListOf(Bstr(ByteArray(0)), headerOf(0), payload, Bstr(ByteArray(0))), false)
-            checkCborShape(Cbor.encode(CborMap(mutableMapOf("issuerAuth".toDataItem() to sign1), false)))
+        assertVerified(verify(withDeviceKeyOf(MAX_COSE_LABELS), context(trusting(wallet))))
+        assertRefusedBeforeTrust(withDeviceKeyOf(MAX_COSE_LABELS + 1), MdocPhrases.TOO_MANY_LABELS)
+    }
+
+    @Test
+    fun `what the issuer signed is looked at under any tag`() {
+        // The engine opens it before it looks at the tag, which is refused only later.
+        fun withMso(change: (CborMap) -> CborMap) =
+            wallet.deviceResponse(BINDING, NONCE, msoTag = OTHER_TAG, msoBytes = { Cbor.encode(change(it)) })
+        compositeKeys.forEach { key ->
+            assertRefusedBeforeTrust(withMso { it.with("x", mapWithKey(key)) }, MdocPhrases.COMPOSITE_MAP_KEY)
         }
-        checkKeyOf(MAX_COSE_LABELS)
-        assertThatThrownBy { checkKeyOf(MAX_COSE_LABELS + 1) }
-            .isInstanceOf(MdocRejection::class.java)
-            .hasMessageContaining(MdocPhrases.TOO_MANY_LABELS)
+        assertRefusedBeforeTrust(withMso { it.with("x", arrays(MAX_CBOR_NESTING)) }, MdocPhrases.NESTED_TOO_DEEPLY)
+        assertRefusedBeforeTrust(withDeviceKeyOf(MAX_COSE_LABELS + 1, OTHER_TAG), MdocPhrases.TOO_MANY_LABELS)
+    }
+
+    @Test
+    fun `an element with a member named as a COSE structure or key is not taken for one`() {
+        val large = headerOf(MAX_COSE_LABELS + 1)
+        val sign1 = CborArray(mutableListOf(Bstr(Cbor.encode(large)), large, Simple.NULL, Bstr(ByteArray(0))), false)
+        val named = mapOf("issuerAuth" to sign1, "deviceSignature" to sign1, "deviceMac" to sign1, "deviceKey" to large)
+        val nothing = CborMap(mutableMapOf(), false)
+        val element = named.entries.fold(nothing) { map, (name, value) -> map.with(name, value) }
+        assertVerified(verify(withElement(element), context(trusting(wallet))))
+        // Nor with the members that lead to them in the document.
+        val nested =
+            nothing
+                .with("issuerSigned", element)
+                .with("deviceSigned", nothing.with("deviceAuth", element))
+                .with("deviceKeyInfo", element)
+        assertVerified(verify(withElement(nested), context(trusting(wallet))))
     }
 
     @Test
@@ -235,6 +268,7 @@ class CborShapeTest {
         const val PROTECTED = 0
         const val UNPROTECTED = 1
         const val LABEL_BASE = 1000L
+        const val OTHER_TAG = 99L
         const val PAYLOAD = 2
         const val ELEMENT_LEVELS = 8
         const val SEED = 20261223

@@ -42,24 +42,36 @@ internal const val MAX_COSE_LABELS = 32
  * encoded; and a COSE header or key with more than [MAX_COSE_LABELS] labels. No key of
  * ISO/IEC 18013-5 or of COSE is an array, a map or a tag.
  *
- * It looks where the engine will decode: the bytes given, and the byte strings that carry
- * CBOR, which are those under tag 24 and, in a COSE structure, the protected header and the
- * payload. It builds nothing, reads each byte once, and its recursion is bounded by the
- * nesting it accepts. Bytes that are not CBOR are not its to judge: it stops there, and the
+ * It looks where the engine will decode: the bytes given, and the byte strings that carry CBOR,
+ * which are those under tag 24, the protected header and the payload of a COSE structure, and
+ * the Mobile Security Object, which the engine opens under any tag. What is a COSE structure or
+ * a key is told by its place in the DeviceResponse, not by its name alone: an element may have
+ * members of any name. It builds nothing, reads each byte once, and its recursion is bounded by
+ * the nesting it accepts. Bytes that are not CBOR are not its to judge: it stops there, and the
  * decoder, which accepts no more than this reader follows, refuses them.
  *
  * @throws MdocRejection for those three shapes, and for nothing else whatever the bytes.
  */
 internal fun checkCborShape(bytes: ByteArray) {
-    CborShape(bytes).item(0, bytes.size, 0, Role.PLAIN)
+    CborShape(bytes).item(0, bytes.size, 0, Role.DEVICE_RESPONSE)
 }
 
-/** What the place of an item says about the byte strings in it. */
+/** What an item is by its place, for the places that lead to a COSE structure or to embedded CBOR. */
 private enum class Role {
     PLAIN,
 
     /** A byte string here holds CBOR. */
     EMBEDDED,
+
+    DEVICE_RESPONSE,
+    DOCUMENTS,
+    DOCUMENT,
+    ISSUER_SIGNED,
+    DEVICE_SIGNED,
+    DEVICE_AUTH,
+
+    /** The COSE structure of the issuer: as [COSE], and its payload is an [ISSUER_PAYLOAD]. */
+    ISSUER_AUTH,
 
     /**
      * An array here is a COSE structure: its first item holds the protected header, its second
@@ -70,9 +82,30 @@ private enum class Role {
     /** A byte string here holds a COSE header. */
     PROTECTED_BYTES,
 
+    /** A byte string here holds the [TAGGED_OBJECT]. */
+    ISSUER_PAYLOAD,
+
+    /** A byte string here, whatever tags it is under, holds the [MOBILE_SECURITY_OBJECT]. */
+    TAGGED_OBJECT,
+    MOBILE_SECURITY_OBJECT,
+    DEVICE_KEY_INFO,
+
     /** A map here is a COSE header or a COSE_Key. */
     LABELLED,
 }
+
+/**
+ * What a byte string in the place of [role] holds, or null when it is not CBOR to look at. None
+ * leads back to itself: byte strings one inside another are not counted as nesting.
+ */
+private fun contentOf(role: Role): Role? =
+    when (role) {
+        Role.EMBEDDED -> Role.PLAIN
+        Role.PROTECTED_BYTES -> Role.LABELLED
+        Role.ISSUER_PAYLOAD -> Role.TAGGED_OBJECT
+        Role.TAGGED_OBJECT -> Role.MOBILE_SECURITY_OBJECT
+        else -> null
+    }
 
 /** The initial byte of an item and its argument; [next] is where what follows them starts. */
 private class Head(
@@ -110,9 +143,9 @@ private class CborShape(
                     if (role == Role.LABELLED && index == MAX_COSE_LABELS.toLong()) {
                         reject(RejectionReason.MALFORMED, MdocPhrases.TOO_MANY_LABELS)
                     }
-                    entry(position, end, inner)
+                    entry(position, end, inner, role)
                 }
-            else -> tag(head, end, depth)
+            else -> tag(head, end, depth, role)
         }
     }
 
@@ -162,10 +195,7 @@ private class CborShape(
             else -> {
                 val after = head.next + head.argument.toInt()
                 // What the byte string holds is one item; whatever it is, the walk goes on after it.
-                if (head.major == BYTES) {
-                    if (role == Role.EMBEDDED) item(head.next, after, depth, Role.PLAIN)
-                    if (role == Role.PROTECTED_BYTES) item(head.next, after, depth, Role.LABELLED)
-                }
+                if (head.major == BYTES) contentOf(role)?.let { item(head.next, after, depth, it) }
                 after
             }
         }
@@ -174,10 +204,16 @@ private class CborShape(
         head: Head,
         end: Int,
         depth: Int,
+        role: Role,
     ): Int? {
         if (head.indefinite) return null
-        val role = if (head.argument == EMBEDDED_CBOR_TAG) Role.EMBEDDED else Role.PLAIN
-        return item(head.next, end, deeper(depth), role)
+        val tagged =
+            when {
+                role == Role.TAGGED_OBJECT -> role
+                head.argument == EMBEDDED_CBOR_TAG -> Role.EMBEDDED
+                else -> Role.PLAIN
+            }
+        return item(head.next, end, deeper(depth), tagged)
     }
 
     /** The items of an array, a map or a string of indefinite length, each walked by [walk]. */
@@ -214,11 +250,13 @@ private class CborShape(
     ): Int? {
         val inside =
             when {
-                role != Role.COSE -> Role.PLAIN
+                role == Role.DOCUMENTS -> Role.DOCUMENT
+                role != Role.COSE && role != Role.ISSUER_AUTH -> Role.PLAIN
                 index == PROTECTED_HEADER -> Role.PROTECTED_BYTES
                 index == UNPROTECTED_HEADER -> Role.LABELLED
-                index == PAYLOAD -> Role.EMBEDDED
-                else -> Role.PLAIN
+                index != PAYLOAD -> Role.PLAIN
+                role == Role.ISSUER_AUTH -> Role.ISSUER_PAYLOAD
+                else -> Role.EMBEDDED
             }
         return item(position, end, depth, inside)
     }
@@ -227,20 +265,23 @@ private class CborShape(
         position: Int,
         end: Int,
         depth: Int,
+        role: Role,
     ): Int? {
         val key = headAt(position, end)
         if (key != null && key.major in ARRAY..TAG) reject(RejectionReason.MALFORMED, MdocPhrases.COMPOSITE_MAP_KEY)
         val value = key?.let { item(position, end, depth, Role.PLAIN) }
-        return value?.let { item(it, end, depth, roleUnder(key, it)) }
+        return value?.let { item(it, end, depth, roleUnder(role, key, it)) }
     }
 
-    /** What the member under [key], whose item ends at [after], holds, by its name. */
+    /** What the member of a map in the place of [role] is, by its [key], whose item ends at [after]. */
     private fun roleUnder(
+        role: Role,
         key: Head,
         after: Int,
     ): Role =
-        COSE_MEMBERS.entries
-            .firstOrNull { (name, _) ->
+        MEMBERS[role]
+            ?.entries
+            ?.firstOrNull { (name, _) ->
                 key.major == TEXT &&
                     !key.indefinite &&
                     name.size == after - key.next &&
@@ -275,12 +316,24 @@ private class CborShape(
         const val UNPROTECTED_HEADER = 1L
         const val PAYLOAD = 2L
 
-        val COSE_MEMBERS =
+        /** The members, by the map they are in, that lead to a COSE structure or key. */
+        val MEMBERS =
             mapOf(
-                "issuerAuth".toByteArray() to Role.COSE,
-                "deviceSignature".toByteArray() to Role.COSE,
-                "deviceMac".toByteArray() to Role.COSE,
-                "deviceKey".toByteArray() to Role.LABELLED,
+                Role.DEVICE_RESPONSE to mapOf("documents".toByteArray() to Role.DOCUMENTS),
+                Role.DOCUMENT to
+                    mapOf(
+                        "issuerSigned".toByteArray() to Role.ISSUER_SIGNED,
+                        "deviceSigned".toByteArray() to Role.DEVICE_SIGNED,
+                    ),
+                Role.ISSUER_SIGNED to mapOf("issuerAuth".toByteArray() to Role.ISSUER_AUTH),
+                Role.DEVICE_SIGNED to mapOf("deviceAuth".toByteArray() to Role.DEVICE_AUTH),
+                Role.DEVICE_AUTH to
+                    mapOf(
+                        "deviceSignature".toByteArray() to Role.COSE,
+                        "deviceMac".toByteArray() to Role.COSE,
+                    ),
+                Role.MOBILE_SECURITY_OBJECT to mapOf("deviceKeyInfo".toByteArray() to Role.DEVICE_KEY_INFO),
+                Role.DEVICE_KEY_INFO to mapOf("deviceKey".toByteArray() to Role.LABELLED),
             )
     }
 }
