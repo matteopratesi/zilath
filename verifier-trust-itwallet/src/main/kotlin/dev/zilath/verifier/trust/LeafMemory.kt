@@ -16,28 +16,43 @@
  */
 package dev.zilath.verifier.trust
 
+import java.time.Instant
+
 /**
- * The entity configuration last fetched from each issuer's own host, for when that host does
+ * The entity configuration fetched from each issuer's own host, for when that host does
  * not answer: see [standInFor]. Only configurations from a chain that validated belong here —
  * anyone can name a host of theirs as an issuer, and it would serve whatever fills this.
+ *
+ * Of several for one issuer the one with the latest `iat` is kept, not the one that came last:
+ * evaluations may end in another order than they began, and one machine behind a host may still
+ * serve what the others no longer do. The older one may list a credential key since rotated out.
  *
  * At most [MAX_CONFIGURATIONS], and [MAX_CHARACTERS] of them in all, which for a JWT is as many
  * bytes; the ones remembered longest ago make room.
  */
 internal class LeafMemory {
-    private val configurations = linkedMapOf<String, String>()
+    private class Served(
+        val issuedAt: Instant,
+        val serialized: String,
+    )
+
+    private val configurations = linkedMapOf<String, Served>()
 
     @Synchronized
     fun remember(leaf: EntityStatement) {
-        configurations.remove(leaf.subject)
-        configurations[leaf.subject] = leaf.serialized
-        while (configurations.size > MAX_CONFIGURATIONS || configurations.values.sumOf { it.length } > MAX_CHARACTERS) {
+        val known = configurations.remove(leaf.subject)
+        configurations[leaf.subject] =
+            known?.takeIf { it.issuedAt > leaf.issuedAt } ?: Served(leaf.issuedAt, leaf.serialized)
+        while (configurations.size > MAX_CONFIGURATIONS || size() > MAX_CHARACTERS) {
             configurations.remove(configurations.keys.first())
         }
     }
 
     @Synchronized
-    fun configurationOf(entityId: String): EntityStatement? = configurations[entityId]?.let(::parseStatement)
+    fun configurationOf(entityId: String): EntityStatement? =
+        configurations[entityId]?.let { parseStatement(it.serialized) }
+
+    private fun size(): Int = configurations.values.sumOf { it.serialized.length }
 
     companion object {
         const val MAX_CONFIGURATIONS = 64

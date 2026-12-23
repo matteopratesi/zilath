@@ -100,6 +100,23 @@ class RememberedConfigurationTest {
     }
 
     @Test
+    fun `an older configuration that comes later does not replace the one remembered`() {
+        assertThat(trustedKeyIds(evaluator.evaluate(inputFor()))).containsExactly(current.keyID)
+        // One machine behind the issuer's host is behind the others too. What the host serves
+        // decides while it answers.
+        federation.publishes(LEAF_ID, leaf(rotatedOut, issuedAt = NOW - DAY))
+        assertThat(trustedKeyIds(evaluator.evaluate(inputFor()))).containsExactly("rotated-out")
+        federation.goesSilent(LEAF_ID)
+        val oldCard = arrayOf(leaf(rotatedOut, issuedAt = NOW - DAY), anchorAbout())
+        assertThat(trustedKeyIds(decide(*oldCard))).containsExactly(current.keyID)
+        // A later one does.
+        federation.publishes(LEAF_ID, leaf(rotatedIn, issuedAt = NOW + 60))
+        assertThat(trustedKeyIds(evaluator.evaluate(inputFor()))).containsExactly("rotated-in")
+        federation.goesSilent(LEAF_ID)
+        assertThat(trustedKeyIds(decide(*oldCard))).containsExactly("rotated-in")
+    }
+
+    @Test
     fun `another member of the federation cannot write the configuration of an issuer that is down`() {
         // The intermediate is genuine; the leaf is not under it, and it says so with a leaf
         // configuration of its own making, the later of the two.

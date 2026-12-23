@@ -70,8 +70,8 @@ import java.time.Duration
  * fetcher refused to make (a [dev.zilath.verifier.core.LookupSlotsTakenException] or an
  * [dev.zilath.verifier.core.UnusableUrlException]).
  *
- * With `offlineFallback` the evaluator also remembers the configuration each issuer's own host
- * last served in a chain that validated, and when that host does not answer uses it rather than
+ * With `offlineFallback` the evaluator also remembers the latest configuration each issuer's own
+ * host has served in a chain that validated, and when that host does not answer uses it rather than
  * the one the credential carries, which may still list a credential key the issuer has since
  * rotated out. The carried one is used when it is later and the remembered one vouches for it, by
  * a federation key or by a superior it lists, and when nothing is remembered or what was has
