@@ -52,6 +52,11 @@ import java.time.Instant
  *    transaction (see [Transaction]), so a store that keeps expired entries should redact
  *    them at [Transaction.expiresAt], as the in-memory one does, or remove them then.
  *
+ * Ids are compared exactly, case and trailing spaces included: a database column with a
+ * case-insensitive collation does not. And bound the entries: whoever reaches the page that
+ * starts a transaction makes the store grow, so past its bound a store should refuse with
+ * [TooManyTransactionsException], as the in-memory one does.
+ *
  * Flows of different kinds may share a store: each answers for the transactions whose
  * [Transaction.request] is of the kind it serves, and to it the others are unknown — it neither
  * reads nor changes them. They share its capacity too: where a flood of starts of one kind must
@@ -66,8 +71,10 @@ import java.time.Instant
  * than the generated one judged by it, such as one opened before ids carried the digest. Every
  * node serving one flow must be configured with the same two values.
  *
- * `TransactionStoreContractTest` checks properties 1 to 5 — not retention, which a generic
- * test cannot observe without waiting on the store's own clock: extend it with a factory for
+ * `TransactionStoreContractTest` checks properties 1 to 5 against one instance of the store: a
+ * store that is atomic, or up to date, only inside one node passes it, so test properties 2 and 4
+ * across two nodes yourself. It does not check retention, which a generic
+ * test cannot observe without waiting on the store's own clock. Extend it with a factory for
  * your store and run it. It is in the Zilath repository, in the test fixtures of
  * `verifier-openid4vp` (`src/testFixtures`), and NOT on Maven Central, where test fixtures
  * are not published: copy it into your tests — it needs only JUnit 5 and AssertJ — or build

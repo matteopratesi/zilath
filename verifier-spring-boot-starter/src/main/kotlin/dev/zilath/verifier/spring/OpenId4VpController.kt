@@ -171,8 +171,9 @@ class OpenId4VpController(
      * reaches the log: the wallet's `error`, and a rejection's `detail`, which a
      * [dev.zilath.verifier.core.TrustEvaluator] or a [dev.zilath.verifier.core.CredentialVerifier]
      * of the application's may write from the presentation. Both go through the library's one
-     * rule for text it did not write, so that an unauthenticated caller can neither forge log
-     * lines nor flood the file. The fourth internal review found the detail logged raw, and
+     * rule for text it did not write, so that what this controller logs can neither forge a line
+     * nor grow past the bound; what the container and Spring log about a request they refuse
+     * before it is theirs to decide. The fourth internal review found the detail logged raw, and
      * the error bounded by a second copy of that rule.
      */
     @OptIn(InternalZilathApi::class)
@@ -194,7 +195,7 @@ class OpenId4VpController(
     ): ResponseEntity<Map<String, String>> = uncached(status).contentType(MediaType.APPLICATION_JSON).body(body)
 
     /**
-     * Every answer of both endpoints is meant for one wallet, once, and two of them carry
+     * Every answer this controller gives is meant for one wallet, once, and two of them carry
      * secrets: the request object its nonce and `state`, the same-device acknowledgement the
      * single-use response code. `no-store` keeps them out of any cache between the wallet and
      * the relying party (RFC 9111 §5.2.2.5) — a cache with no rule for these paths would
