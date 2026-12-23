@@ -158,8 +158,6 @@ internal class NameLookups(
 
 /** Up to [most] daemon threads, started as they are needed; past that a task is rejected, never queued. */
 private fun lookupThreads(most: Int) =
-    ThreadPoolExecutor(0, most, IDLE_SECONDS, TimeUnit.SECONDS, SynchronousQueue()) { task ->
-        Thread(task, "zilath-name-lookup").apply { isDaemon = true }
+    ThreadPoolExecutor(0, most, THREAD_IDLE_SECONDS, TimeUnit.SECONDS, SynchronousQueue()) { task ->
+        networkThread("zilath-name-lookup", task)
     }
-
-private const val IDLE_SECONDS = 30L

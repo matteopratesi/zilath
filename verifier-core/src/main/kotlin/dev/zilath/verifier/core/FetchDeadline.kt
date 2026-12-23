@@ -85,11 +85,12 @@ internal class SocketCutoff(
     companion object {
         /** One thread for every fetcher: closing a plain socket does not block it. */
         val SCHEDULER =
-            ScheduledThreadPoolExecutor(1) { task ->
-                Thread(task, "zilath-fetch-deadline").apply { isDaemon = true }
-            }.apply {
+            ScheduledThreadPoolExecutor(1) { task -> networkThread("zilath-fetch-deadline", task) }.apply {
                 // Or every fetch that ended in time would stay queued until its deadline.
                 removeOnCancelPolicy = true
+                // Or the one thread, which counts as the pool's core, would never end.
+                setKeepAliveTime(THREAD_IDLE_SECONDS, TimeUnit.SECONDS)
+                allowCoreThreadTimeOut(true)
             }
     }
 }
