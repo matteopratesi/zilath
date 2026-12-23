@@ -81,18 +81,19 @@ what a verifier accepts or rejects — those are the ones that can quietly let s
 through.
 
 Coming from **0.5.0**: recompile. `VerificationContext` gained a tenth parameter, with a
-default: Kotlin sources that call its constructor or `copy` compile as they did, Java sources
-have to pass it, and binaries do not link. A request with `claim_sets` now gets back the claims
-of one combination, the first that is satisfied, and no longer every claim that was satisfied.
-For an outcome read around the expiry of its transaction, expect `Expired` where 0.5.0 could
-still hand out the claims. A claims path for an SD-JWT VC may no longer index an array: use
-`null`, and name the elements in `values`. A requested object or array with all its content
-withheld is now `QUERY_NOT_SATISFIED`. `FederationTrustEvaluator` tries every superior an issuer
-lists, and gives up after 30 seconds, a new parameter. Transaction ids are 30 characters, for a
-`TransactionStore` that keeps them in a fixed width. The starter moves to Spring Boot 4.1.4 and
-raises Jackson to 3.1.10; an application built with Spring Boot's dependency management takes
-these versions from its own BOM, and has to do both itself. The changelog's 0.6.0 section has
-the details.
+default: Kotlin sources that call its constructor or `copy` compile as they did, Java
+sources have to pass it, and binaries do not link. A request with `claim_sets` now gets back
+the claims of one combination, the first that is satisfied, and no longer every claim that
+was satisfied. For an outcome read around the expiry of its transaction, expect `Expired`
+where 0.5.0 could still hand out the claims. A claims path for an SD-JWT VC may no longer
+index an array: use `null`, and name the elements in `values`. A requested object or array
+with all its content withheld is now `QUERY_NOT_SATISFIED`. `FederationTrustEvaluator` tries
+the other superiors an issuer lists when one does not lead to the anchor, and gives up after
+30 seconds, a new parameter. Transaction ids are 30 characters, for a `TransactionStore`
+that keeps them in a fixed width. The starter moves to Spring Boot 4.1.4 and raises Jackson
+to 3.1.10; an application built with Spring Boot's dependency management takes these
+versions from its own BOM, and has to do both itself. The changelog's 0.6.0 section has the
+details.
 
 Coming from **0.4.0**: no API change, but less verifies. A signature is checked only under
 ES256, ES384, ES512, PS256, PS384 or PS512, and an RSA key only from 3072 bits, as IT-Wallet
@@ -131,16 +132,16 @@ redirect URL does not carry: before calling it, check that the returning browser
 session that started the transaction, and otherwise leave the code unspent.
 
 `FlowOutcome.Verified` means that the issuer is trusted — under a federation, for the
-credential type presented — and that type is the one requested; that the signature, the
-key binding and the validity window check out; that the credential is not revoked, when it
+credential type presented — and that type is the one requested; that the signature, the key
+binding and the validity window check out; that the credential is not revoked, when it
 carries a status reference; and that the claims the query asked for are present (all of
 them, or one combination its `claim_sets` allows), each equal to one of its `values` when
-the query names any. A presentation that falls short is rejected, `QUERY_NOT_SATISFIED`.
-A query for an object or an array is answered when something in it is disclosed, or when the
-issuer signed it with nothing to disclose; it promises nothing about which members, so name every
-member you depend on. Without `values`, judging the value is the application's job: a card disclosing
-`constant_attendance_allowance: false` is verified, and is not an entitlement — the demo
-checks the value itself.
+the query names any. A presentation that falls short is rejected, `QUERY_NOT_SATISFIED`. A
+query for an object or an array is answered when it holds a value, disclosed or in
+plaintext, or when the issuer signed it with nothing to disclose; it promises nothing about
+which members, so name every member you depend on. Without `values`, judging the value is
+the application's job: a card disclosing `constant_attendance_allowance: false` is verified,
+and is not an entitlement — the demo checks the value itself.
 
 For an SD-JWT VC, `Verified.claims` holds the requested claims that are present (when the query
 has `claim_sets`, those of the first combination satisfied), plus `iss` and `vct`; for a query

@@ -103,15 +103,16 @@ data class VerificationContext(
      * satisfied. A requested claim is satisfied when its path selects something in the
      * credential (OpenID4VP 1.0 §7) that answers it and, when it names
      * [RequestedClaim.values], something that answers equals one of them in type and value
-     * (§6.3). A selected primitive, JSON null included, answers. So does an object or array
-     * with a primitive at some depth beneath it. One with none answers only if nothing was
+     * (§6.3). A selected primitive answers, a disclosed JSON null included; a null in the plaintext
+     * of the payload's top level is read as an absent claim. An object or array answers too
+     * when it has a primitive at some depth beneath it. One with none answers only if nothing was
      * left out of it: where its signed form holds, at any depth, a digest that no disclosure
      * matched, it does not answer, as a claim that is absent. That also refuses a holder
      * whose issuer signed a container empty and padded it with decoy digests (RFC 9901
      * §4.2.5), which no verifier can tell from one whose members were withheld.
      *
-     * A query for an object or an array therefore promises that something in it was
-     * disclosed, or that the issuer signed it with nothing to disclose, not which members:
+     * A query for an object or an array therefore promises that there is a value in it, disclosed
+     * or in plaintext, or that the issuer signed it with nothing to disclose, not which members:
      * name every member you depend on. Issuer plaintext satisfies it
      * as well as a disclosure does. [VerificationResult.Verified.claims] then carries only
      * the requested paths that are present — for a claim with `values`, only the selected

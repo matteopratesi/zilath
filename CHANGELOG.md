@@ -73,23 +73,25 @@ With `offlineFallback`, off by default:
 ### Security — what the verifier now refuses
 
 - **A requested object or array whose content was all withheld no longer counts as an answer.**
-  A holder asked for `address` could present it with every member withheld: the claim was there,
-  as `{}`, and the request counted as satisfied. It now ends `QUERY_NOT_SATISFIED`, at whatever
-  depth the content was withheld; under a `null` in the path, the elements emptied this way are
-  left out of the claims. An object or array is an answer when something in it is disclosed, or
-  when the issuer signed it with nothing to disclose. One the issuer signed empty and padded with
-  decoy digests is refused as well: the two cannot be told apart.
-- **Disclosures chained through each other's digests are bounded.** Each was measured on its own,
-  and a chain of them could exhaust the memory of the process once applied. It took a key that the
-  `TrustEvaluator` trusts for some credential type, whichever type was asked for. A credential
-  that would nest more than 32 levels is `MALFORMED`, before it is recreated. The checks that need only the signed payload and the key
-  binding now come before that step: a presentation with two defects may be refused for the
-  other one.
+  A holder asked for `address` could present it with every member withheld: the claim was
+  there, as `{}`, and the request counted as satisfied. It now ends `QUERY_NOT_SATISFIED`, at
+  whatever depth the content was withheld; under a `null` in the path, the elements emptied
+  this way are left out of the claims. An object or array is an answer when it holds a value,
+  disclosed or in plaintext, or when the issuer signed it with nothing to disclose. One the
+  issuer signed empty and padded with decoy digests is refused as well: the two cannot be told
+  apart.
+- **Disclosures chained through each other's digests are bounded.** Each was measured on its
+  own, and a chain of them could exhaust the memory of the process once applied. It took a key
+  that the `TrustEvaluator` trusts for some credential type, whichever type was asked for. A
+  credential that would nest more than 32 levels is `MALFORMED`, before it is recreated. The
+  checks that need only the signed payload and the key binding now come before that step: a
+  presentation with two defects may be refused for the other one.
 - **The JSON of a wallet response is bounded before it is parsed**: 8 levels of nesting and 512
   structural characters, for the protected header of the encrypted response too. Within the size
   limit, a text made of brackets alone took many times its length in memory.
-- **A form the servlet container cannot decode is answered with a fixed 400**, and its raw value
-  no longer reaches the log. The container's exception quotes it, line breaks included.
+- **A form the servlet container cannot read is answered with a fixed 400**, and its raw value
+  no longer reaches the log. The container's exception quotes it, line breaks included. A form
+  over the container's own size limit, which Tomcat answered with a 413, gets the same 400.
 
 ### Security — flows that share a store
 
@@ -164,16 +166,15 @@ With `offlineFallback`, off by default:
 
 - `UnusableUrlException` and `LookupSlotsTakenException`, both `IOException`s, for the two refusals
   of `HttpDocumentFetcher` that say nothing about the server.
-- `verifier-mdoc`, a new module for ISO/IEC 18013-5 mdoc verification, with Multipaz 0.103.0
-  as the one new dependency. `MdocCredentialVerifier` verifies a DeviceResponse with one
-  document, presented over OpenID4VP, and hands over the requested elements the issuer signed and
-  nothing else. `X509TrustAnchor` and `X509TrustEvaluator` are issuer trust by path validation to
-  a configured list of certificates, which holds a path to the path length and the name
-  constraints of the certificate it ends at. What a response may cost before its issuer is trusted
-  is bounded: 8 certificates, 32 levels of CBOR, 32 labels in a COSE header, no array, map or tag
-  as a map key. A document with a `status` is rejected, since no
-  status is checked for an mdoc yet. **Not released**: the module is not part of any published
-  version.
+- `verifier-mdoc`, a new module for ISO/IEC 18013-5 mdoc verification, with Multipaz 0.103.0 as
+  the one new dependency. `MdocCredentialVerifier` verifies a DeviceResponse with one document,
+  presented over OpenID4VP, and hands over the requested elements the issuer signed and nothing
+  else. `X509TrustAnchor` and `X509TrustEvaluator` are issuer trust by path validation to a
+  configured list of certificates, which holds a path to the path length and the name
+  constraints of the certificate it ends at. What a response may cost before its issuer is
+  trusted is bounded: 8 certificates, 32 levels of CBOR, 32 labels in a COSE header or key, no
+  array, map or tag as a map key. A document with a `status` is rejected, since no status is
+  checked for an mdoc yet. **Not released**: the module is not part of any published version.
 - `PresentationRequest` accepts a DCQL query for an mdoc (`mso_mdoc`), which it used to refuse.
   Such a query must have a `meta.doctype_value` and `claims`, each path a namespace and an
   element; `intent_to_retain: true` is refused. New: `credentialFormat()`, `expectedDocType()`,

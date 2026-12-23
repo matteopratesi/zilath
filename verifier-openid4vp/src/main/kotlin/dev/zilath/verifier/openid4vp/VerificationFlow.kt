@@ -316,8 +316,8 @@ data class PresentationRequest(
          * (nested paths can be expressed with the full [PresentationRequest] constructor).
          * No claim paths means no `claims` member: DCQL does not allow an empty array.
          *
-         * A claim that is an object or an array is answered when something in it is disclosed,
-         * or when the issuer signed it with nothing to disclose: it promises nothing about
+         * A claim that is an object or an array is answered when it holds a value, disclosed or in
+         * plaintext, or when the issuer signed it with nothing to disclose: it promises nothing about
          * which members. Name every member you depend on, as a nested path.
          */
         fun forVct(

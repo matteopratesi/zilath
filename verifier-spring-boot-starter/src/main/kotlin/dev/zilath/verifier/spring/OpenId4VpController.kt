@@ -249,7 +249,7 @@ class OpenId4VpController(
                 request.parameterMap
             } catch (ignored: RuntimeException) {
                 // Not the exception: its message is the value the container could not read.
-                logger.warn("wallet request with parameters that cannot be read")
+                logger.warn("wallet request whose parameters cannot be read, or are over the container's form limits")
                 null
             }
     }

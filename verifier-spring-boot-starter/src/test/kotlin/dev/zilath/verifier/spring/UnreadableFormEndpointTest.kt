@@ -111,7 +111,7 @@ class UnreadableFormEndpointTest {
             }
         assertThat(logged.map(::textOf)).noneMatch { "forged-log-line-9c41" in it }
         assertThat(logged.map { it.formattedMessage })
-            .filteredOn { it == "wallet request with parameters that cannot be read" }
+            .filteredOn { it.startsWith("wallet request whose parameters cannot be read") }
             .hasSize(requests.size)
     }
 
