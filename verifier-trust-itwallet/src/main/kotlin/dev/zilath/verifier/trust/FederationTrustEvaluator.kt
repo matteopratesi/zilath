@@ -17,6 +17,7 @@
 package dev.zilath.verifier.trust
 
 import com.nimbusds.jose.jwk.JWK
+import dev.zilath.verifier.core.InternalZilathApi
 import dev.zilath.verifier.core.IssuerTrustInput
 import dev.zilath.verifier.core.TrustDecision
 import dev.zilath.verifier.core.TrustEvaluator
@@ -141,6 +142,7 @@ class FederationTrustEvaluator internal constructor(
     init {
         require(rules.maxStatementLifetime > Duration.ZERO) { "the maximum statement lifetime must be positive" }
         require(rules.maxEvaluationTime > Duration.ZERO) { "the maximum evaluation time must be positive" }
+        tellFetcher(anchorFetchEndpoint = null, memberUrls = emptyList(), validFor = Duration.ZERO)
     }
 
     override fun evaluate(issuerChain: IssuerTrustInput): TrustDecision =
@@ -177,11 +179,26 @@ class FederationTrustEvaluator internal constructor(
 
     /**
      * What a [chain] that has validated is good for beyond this decision. Not before: until then
-     * its documents are whatever the sender of a credential chose.
+     * its documents and the hosts it names are whatever the sender of a credential chose.
      */
     private fun learnFrom(chain: ResolvedChain) {
         if (offlineFallback && chain.isLeafFetched) leaves.remember(chain.leaf)
         if (chain.unanswered.isNotEmpty()) fallbackLog.warn(chain.unanswered)
+        tellFetcher(
+            anchorFetchEndpoint = chain.links.last().fetchEndpoint,
+            memberUrls = chain.memberUrls,
+            validFor = Duration.between(rules.clock.instant(), chain.statements.minOf { it.expiresAt }),
+        )
+    }
+
+    @OptIn(InternalZilathApi::class)
+    private fun tellFetcher(
+        anchorFetchEndpoint: String?,
+        memberUrls: Collection<String>,
+        validFor: Duration,
+    ) {
+        (fetcher as? FederationHostsListener)
+            ?.onFederationHosts(rules.anchor.entityId, anchorFetchEndpoint, memberUrls, validFor)
     }
 }
 
@@ -259,4 +276,27 @@ fun interface FederationFetcher {
      * thread is interrupted. They count as the cause of another exception too.
      */
     fun fetch(url: String): String
+}
+
+/**
+ * What a [FederationFetcher] may implement as well, to be told which hosts a
+ * [FederationTrustEvaluator] depends on and serve them apart from the names strangers choose.
+ *
+ * An interface of its own rather than a method of [FederationFetcher], which stays the one
+ * function a lambda can be: a fetcher that knows nothing of this works as it always did.
+ */
+@InternalZilathApi
+interface FederationHostsListener {
+    /**
+     * Called when the evaluator is built, with [anchorId] alone, and after a chain has validated,
+     * never before: with the [anchorFetchEndpoint] its statement came from, when the anchor
+     * answered, and the [memberUrls] of the entities below it, their ids and their fetch
+     * endpoints. The chain is valid for [validFor] more.
+     */
+    fun onFederationHosts(
+        anchorId: String,
+        anchorFetchEndpoint: String?,
+        memberUrls: Collection<String>,
+        validFor: Duration,
+    )
 }

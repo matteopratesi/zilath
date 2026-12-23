@@ -45,6 +45,12 @@ internal class ResolvedChain(
         get() =
             listOfNotNull(leaf.subject.takeUnless { isLeafFetched }) +
                 links.filter { it.fetchEndpoint == null }.map { it.statement.issuer }
+
+    /** Where the entities below the anchor are reached: their ids and their fetch endpoints. */
+    val memberUrls: List<String>
+        get() =
+            listOf(leaf.subject) +
+                links.dropLast(1).flatMap { listOfNotNull(it.statement.issuer, it.fetchEndpoint) }
 }
 
 /**
