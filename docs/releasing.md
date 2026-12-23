@@ -263,9 +263,9 @@ available everywhere and `GPG_TTY` is what this file assumes.
    prints its findings is one that eventually gets scrolled past:
 
    - every artifact belongs to the version being released — asserted positively against the
-     expected version, not by excluding one old version somebody remembered;
-   - every artifact has its `.asc`, `.md5` and `.sha1`, derived from the bundle itself so a
-     new artifact type is covered without editing the script;
+     expected version, not by excluding one old version somebody remembered — and is one of the
+     five files a module publishes;
+   - every artifact has its `.asc`, `.md5` and `.sha1`;
    - nothing from `demo-checkout` or the test fixtures got in;
    - the bundle holds exactly the modules marked "yes" under "What gets published", no more
      and no fewer. The script carries the same list (`EXPECTED_MODULES`), and the two change

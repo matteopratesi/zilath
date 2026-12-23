@@ -39,21 +39,23 @@ echo
 
 # 1. Every deployable file belongs to the version being released. Asserting the expected
 #    version POSITIVELY, rather than excluding one known-old one, is what catches the
-#    version nobody thought to exclude. Both the folder and the file name must carry exactly
-#    this version: looking for it anywhere in the name took 0.6.0-SNAPSHOT for 0.6.0.
+#    version nobody thought to exclude. The whole path is compared, with the five files a module
+#    publishes: looking for the version anywhere in the name took 0.6.0-SNAPSHOT for 0.6.0.
 echo "1. every artifact belongs to $VERSION"
 while IFS= read -r f; do
     [ -n "$f" ] || continue
-    case "$f" in
-        dev/zilath/*/"$VERSION"/*-"$VERSION"[-.]*) ;;
-        *) note "unexpected version: $f" ;;
+    m=${f#dev/zilath/}
+    m=${m%%/*}
+    case "${f#"dev/zilath/$m/$VERSION/$m-$VERSION"}" in
+        .jar | -sources.jar | -javadoc.jar | .pom | .module) ;;
+        *) note "not an artifact of $VERSION: $f" ;;
     esac
 done <<EOF
 $DEPLOYABLE
 EOF
 
-# 2. Signature and both checksums for every deployable file. Derived from the bundle, so a
-#    new artifact type is covered without anyone remembering to update this script.
+# 2. Signature and both checksums for every deployable file. Derived from the bundle: a new
+#    artifact type has to be added to check 1, and is then covered here.
 echo "2. .asc, .md5 and .sha1 for every artifact"
 while IFS= read -r f; do
     [ -n "$f" ] || continue
