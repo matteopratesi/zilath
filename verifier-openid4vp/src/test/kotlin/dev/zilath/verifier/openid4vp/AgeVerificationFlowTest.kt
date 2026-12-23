@@ -268,6 +268,8 @@ class AgeVerificationFlowTest {
             "https://Shop.example/response",
             "https://shop.example/età",
             "https://shop.example/a/../response",
+            "https://shop.example/../response",
+            "https://shop.example/..",
             "https://shop.example/response/.",
             "https://shop.example//response",
             "https://shop.example:443/response",
