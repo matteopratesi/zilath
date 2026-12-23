@@ -61,9 +61,10 @@ data class StatusReference(
  * The revocation state of a credential. Only [VALID] lets a verification succeed.
  *
  * The non-valid states are kept apart because they mean different things to the person at
- * the other end, and the rejection, the log and the receipt should say which: a suspended
- * credential is not a revoked one, and IT-Wallet's UPDATE and ATTRIBUTE_UPDATE mean
- * "reissue me", not "I was withdrawn" (1.4.6 §11.4.3.3). Every one of them still denies.
+ * the other end, and the rejection and the log say which: a suspended credential is not a
+ * revoked one, and IT-Wallet's UPDATE and ATTRIBUTE_UPDATE mean "reissue me", not "I was
+ * withdrawn" (1.4.6 §11.4.3.3). A receipt does not: it records only that the presentation was
+ * rejected. Every one of them still denies.
  */
 enum class CredentialStatus {
     VALID,

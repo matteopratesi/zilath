@@ -85,6 +85,11 @@ interface VerificationFlow {
     /**
      * Handles the wallet's `direct_post` submission for [txId] and records the outcome.
      *
+     * The call blocks the calling thread until the verification is done, the trust and status
+     * fetches included where there are any (each bounded by its fetcher, by default 10 s a
+     * fetch with `HttpDocumentFetcher`): call it on a thread that may block, never on an
+     * event loop.
+     *
      * Terminal and single-use: the transaction's nonce is consumed here, so a replayed body
      * yields [RejectionReason.REPLAY] rather than a second success.
      *
@@ -143,8 +148,14 @@ interface VerificationFlow {
      * caller that presented the right code for the right transaction, and null for everyone
      * after (WP_094). The token replaces the one [start] returned, which stops reading
      * anything. Hand it to the user-agent that presented the code (an HttpOnly cookie), and
-     * to nobody else. A code belonging to another transaction is NEVER consumed — presenting
-     * it elsewhere must not burn it.
+     * to nobody else.
+     *
+     * Nothing is asked for beyond what the redirect URL carries. Before calling this, check
+     * that the returning browser holds the session that started the transaction, and otherwise
+     * leave the code unspent: the URL alone would read the outcome.
+     *
+     * A code belonging to another transaction is NEVER consumed — presenting it elsewhere
+     * must not burn it.
      */
     fun consumeResponseCode(
         txId: TransactionId,

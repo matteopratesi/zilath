@@ -60,7 +60,11 @@ sealed interface RawPresentation {
 
 /** Everything the verifier needs to judge a single presentation. */
 data class VerificationContext(
-    /** The nonce this transaction challenged the wallet with. */
+    /**
+     * The nonce this transaction challenged the wallet with. A verifier only compares it: it
+     * is the caller that mints an unpredictable one for each request and accepts it once, as
+     * the flows of `verifier-openid4vp` do.
+     */
     val expectedNonce: String,
     /**
      * The relying party identifiers the key binding may be addressed to — normally one.

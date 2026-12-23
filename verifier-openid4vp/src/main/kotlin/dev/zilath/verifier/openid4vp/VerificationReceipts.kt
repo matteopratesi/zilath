@@ -31,11 +31,13 @@ import java.time.Clock
 import java.util.Date
 
 /**
- * Issues verification receipts: the signed artifact a venue keeps INSTEAD of any document
- * A receipt proves that a verification happened and what its
- * outcome was — never why: it carries the transaction id, the timestamp, the outcome,
- * the claim paths that were REQUESTED and a hash of the request. No claim values, no
- * personal data, no health data.
+ * Issues verification receipts: the signed artifact a venue keeps INSTEAD of any document.
+ * A receipt is the relying party's own signed statement that a verification happened and what
+ * its outcome was — never why. The library signs what the application passes and checks it
+ * against no transaction: issue it only from the outcome [VerificationFlow.awaitOutcome]
+ * returned. It carries the transaction id, the timestamp, the outcome, the claim paths that
+ * were REQUESTED and a hash of the request. No claim values, no personal data, no health
+ * data.
  */
 class VerificationReceipts(
     private val config: RelyingPartyConfiguration,
