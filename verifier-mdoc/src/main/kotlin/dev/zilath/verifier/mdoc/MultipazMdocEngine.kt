@@ -55,7 +55,8 @@ import kotlin.time.toKotlinInstant
  * Multipaz' mdoc types.
  *
  * Before anything is decoded, [checkCborShape] refuses a map key that is an array, a map or a
- * tag, and nesting deeper than [MAX_CBOR_NESTING], the embedded CBOR included.
+ * tag, nesting deeper than [MAX_CBOR_NESTING], the embedded CBOR included, and a COSE header
+ * with more than [MAX_COSE_HEADER_LABELS] labels.
  *
  * The CBOR decoder refuses bytes left over after the item. It
  * builds arrays and maps one item at a time, so a length the input declares allocates
@@ -191,7 +192,7 @@ internal class MultipazMdocEngine : MdocEngine {
         if ((mso.getOrNull("version") as? Tstr)?.value != SUPPORTED_VERSION) {
             reject(RejectionReason.UNSUPPORTED_FORMAT, MdocPhrases.UNSUPPORTED_MSO_VERSION)
         }
-        return mso as CborMap
+        return mso
     }
 
     /**

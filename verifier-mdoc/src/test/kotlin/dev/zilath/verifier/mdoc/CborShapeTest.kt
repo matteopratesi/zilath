@@ -37,6 +37,8 @@ import org.multipaz.cbor.DataItem
 import org.multipaz.cbor.Simple
 import org.multipaz.cbor.Tagged
 import org.multipaz.cbor.toDataItem
+import org.multipaz.cose.CoseLabel
+import org.multipaz.cose.CoseNumberLabel
 import kotlin.random.Random
 
 /** What is refused of the shape of the CBOR before any of it is decoded. */
@@ -157,6 +159,45 @@ class CborShapeTest {
         }
     }
 
+    /** [count] labels beside those the wallet writes itself, each an integer no header defines. */
+    private fun labels(count: Int): Map<CoseLabel, DataItem> =
+        (1..count).associate { CoseNumberLabel(LABEL_BASE + it) to 0.toDataItem() }
+
+    private fun headerOf(labels: Int) =
+        CborMap(
+            (1..labels)
+                .associate {
+                    it.toDataItem() to 0.toDataItem()
+                }.toMutableMap(),
+            false,
+        )
+
+    @Test
+    fun `a COSE header may have 32 labels and no more, protected or unprotected`() {
+        // The wallet writes one of each: the algorithm, signed, and the certificate chain, not.
+        val most = labels(MAX_COSE_HEADER_LABELS - 1)
+        val accepted =
+            wallet.deviceResponse(BINDING, NONCE, issuerProtectedHeaders = most, issuerUnprotectedHeaders = most)
+        assertVerified(verify(accepted, context(trusting(wallet))))
+        val oneMore = labels(MAX_COSE_HEADER_LABELS)
+        val tooMany = Bstr(Cbor.encode(headerOf(MAX_COSE_HEADER_LABELS + 1)))
+        val flawed =
+            listOf(
+                wallet.deviceResponse(BINDING, NONCE, issuerProtectedHeaders = oneMore),
+                wallet.deviceResponse(BINDING, NONCE, issuerUnprotectedHeaders = oneMore),
+                response.withDeviceSignatureItem(PROTECTED, tooMany),
+                response.withDeviceSignatureItem(UNPROTECTED, headerOf(MAX_COSE_HEADER_LABELS + 1)),
+            )
+        flawed.forEach { assertRefusedBeforeTrust(it, MdocPhrases.TOO_MANY_HEADER_LABELS) }
+    }
+
+    @Test
+    fun `a map that is not a COSE header is not bounded`() {
+        val elements = (1..200).associate { "element_$it" to Simple.TRUE as DataItem } + ("age_over_18" to Simple.TRUE)
+        val many = wallet.deviceResponse(BINDING, NONCE, items = issuerItems(mapOf(DOC_TYPE to elements)))
+        assertVerified(verify(many, context(trusting(wallet))))
+    }
+
     @Test
     fun `eight certificates are read and a ninth is refused before trust is asked`() {
         fun chainOf(size: Int) =
@@ -177,6 +218,8 @@ class CborShapeTest {
 
     private companion object {
         const val PROTECTED = 0
+        const val UNPROTECTED = 1
+        const val LABEL_BASE = 1000L
         const val PAYLOAD = 2
         const val ELEMENT_LEVELS = 8
         const val SEED = 20261223

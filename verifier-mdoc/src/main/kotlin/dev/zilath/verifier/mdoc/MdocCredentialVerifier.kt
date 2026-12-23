@@ -45,7 +45,7 @@ import java.util.Base64
  * 2. the presentation is within [VerificationContext.presentationLimits], before it is decoded;
  * 3. it is base64url, of at most `maxDeviceResponseBytes` bytes, and CBOR with no map key sent
  *    twice, none that is an array, a map or a tag, and no more than 32 arrays, maps and tags one
- *    inside another, the embedded CBOR included;
+ *    inside another, the embedded CBOR included, nor a COSE header of more than 32 labels;
  * 4. it is a DeviceResponse version "1.0" with status 0 and one document, whose Mobile Security
  *    Object is version "1.0" too;
  * 5. the document carries from one to 8 certificates of its issuer, and the issuer signature and
@@ -102,11 +102,10 @@ class MdocCredentialVerifier internal constructor(
      *   context's limit on the text: decoding CBOR takes far more memory than the bytes it reads,
      *   since every one of them can open a map or an array of its own. The default,
      *   [DEFAULT_MAX_DEVICE_RESPONSE_BYTES], is many times a response that carries a few elements;
-     *   one that carries a portrait may need more. Raise it no further than that takes: the shapes
-     *   of CBOR that cost most are refused before decoding, but a response whose COSE header labels
-     *   are chosen to collide still costs time with the square of its size, before its issuer is
-     *   known to be trusted: around a tenth of a second at the default, seconds at a few hundred
-     *   KiB.
+     *   one that carries a portrait may need more. Raise it no further than that takes: everything
+     *   within it is decoded, at a cost in time and memory that grows with its size, before its
+     *   issuer is known to be trusted. The shapes of CBOR known to cost far more than their size
+     *   are refused before that.
      * @throws IllegalArgumentException if [maxDeviceResponseBytes] is not positive.
      */
     constructor(

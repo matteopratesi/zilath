@@ -32,6 +32,7 @@ internal object MdocPhrases {
     const val NOT_CBOR = "the DeviceResponse is not CBOR"
     const val COMPOSITE_MAP_KEY = "the DeviceResponse has a map key that is an array, a map or a tag"
     const val NESTED_TOO_DEEPLY = "the DeviceResponse is nested too deeply"
+    const val TOO_MANY_HEADER_LABELS = "a COSE header of the DeviceResponse has too many labels"
     const val NOT_AS_ENCODED = "the DeviceResponse has a map key sent twice or an encoding that is not accepted"
     const val NOT_A_DEVICE_RESPONSE = "the DeviceResponse lacks version, status or documents"
     const val UNKNOWN_MEMBER = "the DeviceResponse has an unexpected member"

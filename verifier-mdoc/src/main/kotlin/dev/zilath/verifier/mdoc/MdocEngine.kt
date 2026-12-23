@@ -37,10 +37,10 @@ internal interface MdocEngine {
     /**
      * Decodes [deviceResponse] and checks its structure, without checking any signature: CBOR
      * with no map key sent twice or that is an array, a map or a tag, nested no deeper than
-     * [MAX_CBOR_NESTING], a DeviceResponse version "1.0" with status 0 and exactly one
-     * document, and nothing else; in the document, signatures and device signed elements encoded
-     * as the engine checks them, and a Mobile Security Object version "1.0" that encodes again to
-     * the bytes the issuer signed.
+     * [MAX_CBOR_NESTING], with no more than [MAX_COSE_HEADER_LABELS] labels in a COSE header; a
+     * DeviceResponse version "1.0" with status 0 and exactly one document, and nothing else; in
+     * the document, signatures and device signed elements encoded as the engine checks them, and
+     * a Mobile Security Object version "1.0" that encodes again to the bytes the issuer signed.
      *
      * @throws MdocRejection for each defect of the input it looks for. Any other exception is a
      *   defect it did not look for, which the verifier reports as a DeviceResponse that does not
