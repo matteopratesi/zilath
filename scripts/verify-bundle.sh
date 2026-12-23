@@ -46,8 +46,9 @@ while IFS= read -r f; do
     [ -n "$f" ] || continue
     m=${f#dev/zilath/}
     m=${m%%/*}
-    case "${f#"dev/zilath/$m/$VERSION/$m-$VERSION"}" in
-        .jar | -sources.jar | -javadoc.jar | .pom | .module) ;;
+    name="dev/zilath/$m/$VERSION/$m-$VERSION"
+    case "$f" in
+        "$name.jar" | "$name-sources.jar" | "$name-javadoc.jar" | "$name.pom" | "$name.module") ;;
         *) note "not an artifact of $VERSION: $f" ;;
     esac
 done <<EOF
