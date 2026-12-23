@@ -231,7 +231,6 @@ object RpEntityConfiguration {
                     // to sign the response and nest the JWS in the JWE: the response endpoint
                     // reads that form as well as a plain response object.
                     "authorization_signed_response_alg" to SIGNED_RESPONSE_ALG,
-                    //
                     // The static encryption key only when the RP accepts it: publishing a key the
                     // response endpoint then refuses would deny every wallet that used it. The
                     // request object publishes each transaction's own key instead.
