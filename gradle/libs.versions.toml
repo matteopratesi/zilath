@@ -12,7 +12,7 @@ springBoot = "4.1.1"
 springSecurity = "7.1.1"
 # Raised past the versions of Spring Boot 4.1.1's BOM (Tomcat 11.0.24, Jackson 3.1.5), which have
 # advisories; used as constraints in verifier-spring-boot-starter only.
-tomcat = "11.0.27"
+tomcat = "11.0.30"
 jackson3 = "3.1.7"
 nimbusJoseJwt = "10.3"
 eudiSdJwt = "0.13.1"

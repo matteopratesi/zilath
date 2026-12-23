@@ -24,18 +24,21 @@ dependencies {
     testImplementation(libs.assertj.core)
     testRuntimeOnly(libs.junit.platform.launcher)
 
-    // Spring Boot 4.1.1, the latest release, manages Tomcat 11.0.24 and Jackson 3.1.5, which have
-    // advisories fixed in later releases. These constraints raise them for whoever resolves the
-    // starter through Gradle; they can go once Spring Boot manages fixed versions.
+    // Spring Boot 4.1.1 manages Tomcat 11.0.24 and Jackson 3.1.5, which have advisories fixed in
+    // later releases. These constraints raise them for whoever resolves the starter through
+    // Gradle; they can go with a Spring Boot that manages fixed versions, as 4.1.4 does.
     constraints {
         implementation(libs.tomcat.embed.core) {
-            because("11.0.24 has GHSA-9xv2-5v5q-p794, GHSA-gcx9-497g-6cp6 and GHSA-h3x4-894j-xpx5")
+            because(
+                "11.0.24 has GHSA-9xv2-5v5q-p794, GHSA-gcx9-497g-6cp6 and GHSA-h3x4-894j-xpx5, " +
+                    "and 11.0.27 still has GHSA-hjgg-fgrg-v37h, fixed in 11.0.29",
+            )
         }
         implementation(libs.tomcat.embed.el) {
-            because("kept with tomcat-embed-core, whose 11.0.24 has GHSA-9xv2-5v5q-p794 and two more")
+            because("kept with tomcat-embed-core, whose 11.0.24 has GHSA-9xv2-5v5q-p794 and three more")
         }
         implementation(libs.tomcat.embed.websocket) {
-            because("kept with tomcat-embed-core, whose 11.0.24 has GHSA-9xv2-5v5q-p794 and two more")
+            because("kept with tomcat-embed-core, whose 11.0.24 has GHSA-9xv2-5v5q-p794 and three more")
         }
         implementation(libs.jackson.databind) {
             because(
