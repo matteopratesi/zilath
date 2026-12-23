@@ -52,11 +52,13 @@ import javax.net.ssl.SSLSocketFactory
  *
  * The request is one HTTP/1.1 GET of at most 8 KiB, and no redirect is followed: a redirect is
  * a failure. The connection must be made within [connectTimeout], and the whole fetch — the
- * name lookup, the connection, the response — must complete within [totalTimeout]; a body
- * longer than [maxResponseBytes] is refused as it arrives, before it is held whole. Only a 200 is a
- * document: 404 and 410 throw [DocumentNotFoundException], the server's answer that there is
- * no such document, and anything else throws an [IOException], as does a response this
- * fetcher would have to guess how to read.
+ * name lookup, the connection, the TLS handshake, the response — must complete within
+ * [totalTimeout]: when that is over the socket is closed under whatever the fetch is waiting
+ * for, so a server that sends a byte now and then, or stops reading, holds it no longer. A body
+ * longer than [maxResponseBytes] is refused as it arrives, before it is held whole. Only a 200 is
+ * a document: 404 and 410 throw [DocumentNotFoundException], the server's answer that there is no
+ * such document, and anything else throws an [IOException], as does a response this fetcher
+ * would have to guess how to read.
  *
  * A lookup is not stopped when its fetch gives up on it: one that does not answer keeps its
  * thread until the resolver returns, whatever the fetch's deadline. So each fetcher runs at most

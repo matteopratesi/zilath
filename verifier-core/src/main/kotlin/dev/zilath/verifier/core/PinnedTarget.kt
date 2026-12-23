@@ -40,8 +40,13 @@ internal class PinnedTarget(
  * One GET of [pinned]'s URL over HTTP/1.1, connected to one of its addresses and to nothing
  * else: the name is never resolved again, so the connection goes where the addresses were
  * checked to lead. Over https the TLS session is opened for the name in the URL — its SNI,
- * and the certificate verified against it — with [tls]. Every read runs against [deadline];
- * the body of a 200 is read within [maxBodyBytes], and any other status's is not read at all.
+ * and the certificate verified against it — with [tls]. The body of a 200 is read within
+ * [maxBodyBytes], and any other status's is not read at all.
+ *
+ * All of it ends at [deadline], with an [HttpTimeoutException]: a [SocketCutoff] closes the
+ * socket then. The timeout of each read is a second line only. It bounds the wait for the next
+ * byte, and under TLS one read of the stream, the handshake above all, can be many of those; and
+ * a write, which TLS also makes on its own, to answer a key update or to close, has none.
  */
 internal fun pinnedGet(
     pinned: PinnedTarget,
@@ -52,12 +57,20 @@ internal fun pinnedGet(
 ): PinnedResponse {
     // Built, and bounded, before anything connects.
     val request = requestFor(pinned.target)
-    return connect(pinned, tls, connectTimeout, deadline).use { socket ->
-        socket.getOutputStream().apply {
-            write(request)
-            flush()
+    val cutoff = SocketCutoff(deadline)
+    try {
+        return connect(pinned, tls, connectTimeout, deadline, cutoff).use { socket ->
+            socket.getOutputStream().apply {
+                write(request)
+                flush()
+            }
+            Http1ResponseReader(BufferedInputStream(DeadlineInput(socket, deadline)), maxBodyBytes).read()
         }
-        Http1ResponseReader(BufferedInputStream(DeadlineInput(socket, deadline)), maxBodyBytes).read()
+    } catch (failure: IOException) {
+        throw if (cutoff.happened) deadline.exceeded(failure) else failure
+    } finally {
+        // Not before the socket is closed: closing TLS writes to the peer, which may not be reading.
+        cutoff.cancel()
     }
 }
 
@@ -65,8 +78,8 @@ internal fun pinnedGet(
  * The request: a GET that asks for the body as it is, and for the connection to close after.
  *
  * At most [MAX_REQUEST_BYTES], and every socket's send buffer holds [SEND_BUFFER_BYTES]: the
- * request is written into the buffer whole, so writing it cannot block on a peer that stops
- * reading. A write, unlike a read, has no timeout to bound it.
+ * request is written into the buffer whole, so writing it does not block on a peer that stops
+ * reading.
  */
 private fun requestFor(target: URI): ByteArray {
     // java.net.URI accepts non-ASCII characters in a path or a query; the request line
@@ -93,13 +106,15 @@ private fun requestFor(target: URI): ByteArray {
 
 /**
  * A socket to the first of [pinned]'s addresses that accepts within [connectTimeout] — and
- * within [deadline] — with TLS on it when the URL is https.
+ * within [deadline] — with TLS on it when the URL is https. [cutoff] has each one before it
+ * connects.
  */
 private fun connect(
     pinned: PinnedTarget,
     tls: SSLSocketFactory,
     connectTimeout: Duration,
     deadline: FetchDeadline,
+    cutoff: SocketCutoff,
 ): Socket {
     val target = pinned.target
     val port =
@@ -118,6 +133,7 @@ private fun connect(
         val socket = Socket(Proxy.NO_PROXY).apply { sendBufferSize = SEND_BUFFER_BYTES }
         var opened: Socket? = null
         try {
+            cutoff.watch(socket)
             socket.connect(InetSocketAddress(address, port), timeout)
             opened = if (target.scheme == "https") secured(socket, target, port, tls, deadline) else socket
         } catch (refused: IOException) {
@@ -151,13 +167,15 @@ private fun secured(
         secure.soTimeout = deadline.remainingMillis()
         secure.startHandshake()
         ready = true
+    } catch (late: SocketTimeoutException) {
+        throw deadline.exceeded(late)
     } finally {
         if (!ready) secure.close()
     }
     return secure
 }
 
-/** The socket's input, each read bounded by what is left of [deadline]. */
+/** The socket's input, the wait for each byte bounded by what is left of [deadline]. */
 private class DeadlineInput(
     private val socket: Socket,
     private val deadline: FetchDeadline,
@@ -177,7 +195,7 @@ private class DeadlineInput(
         return try {
             read()
         } catch (late: SocketTimeoutException) {
-            throw HttpTimeoutException("the response did not complete in time").apply { initCause(late) }
+            throw deadline.exceeded(late)
         }
     }
 }
