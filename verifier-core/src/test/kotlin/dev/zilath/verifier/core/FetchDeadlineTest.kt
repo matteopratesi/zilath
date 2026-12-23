@@ -130,11 +130,14 @@ class FetchDeadlineTest {
     @Test
     fun `a response record dripped a byte at a time ends when the fetch's time is up`() {
         val answering = CompletableFuture<Unit>()
+        val dripping = CompletableFuture<Unit>()
         val tlsPort =
             listen { connection ->
                 connection.asTlsServer().apply {
                     inputStream.read(ByteArray(REQUEST_ROOM))
                     answering.complete(Unit)
+                    // Written earlier, the record could go through with the end of the handshake.
+                    dripping.get(STALL.toMillis(), TimeUnit.MILLISECONDS)
                     outputStream.write("HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\nthe document".toByteArray())
                     outputStream.flush()
                     Thread.sleep(STALL.toMillis())
@@ -147,12 +150,13 @@ class FetchDeadlineTest {
                     thread(isDaemon = true) {
                         runCatching { client.inputStream.copyTo(upstream.outputStream, bufferSize = 1) }
                     }
-                    while (!answering.isDone || upstream.inputStream.available() == 0) {
+                    while (!answering.isDone) {
                         repeat(upstream.inputStream.available()) {
                             client.outputStream.write(upstream.inputStream.read())
                         }
                         Thread.sleep(1)
                     }
+                    dripping.complete(Unit)
                     client.drip(upstream.inputStream::read)
                 }
             }
