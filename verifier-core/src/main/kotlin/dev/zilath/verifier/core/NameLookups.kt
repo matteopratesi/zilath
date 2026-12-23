@@ -72,7 +72,10 @@ internal class NameLookups(
     private val memberLookups = lookupThreads(MAX_MEMBER_HOSTS)
     private val otherLookups = lookupThreads(HttpDocumentFetcher.MAX_CONCURRENT_LOOKUPS)
 
-    /** The addresses [host] resolves to, or an [IOException]; waits no longer than [deadline]. */
+    /**
+     * The addresses [host] resolves to; waits no longer than [deadline]. Any failure is an
+     * [IOException], except an [Error] of the lookup's, which is thrown as it is.
+     */
     fun addressesOf(
         host: String,
         deadline: FetchDeadline,
@@ -85,7 +88,12 @@ internal class NameLookups(
         } catch (late: TimeoutException) {
             HttpTimeoutException("the name lookup did not complete within $timeout").apply { initCause(late) }
         } catch (failed: ExecutionException) {
-            failed.cause as? IOException ?: IOException("the name lookup failed", failed.cause)
+            when (val cause = failed.cause) {
+                // An error, out of memory for one, says nothing about the host: as an IOException it
+                // would read as a host that cannot be reached.
+                is IOException, is Error -> cause
+                else -> IOException("the name lookup failed", cause)
+            }
         } catch (interrupted: InterruptedException) {
             Thread.currentThread().interrupt()
             InterruptedIOException("interrupted while waiting for the name lookup").apply { initCause(interrupted) }

@@ -18,10 +18,13 @@ package dev.zilath.verifier.core
 
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
+import org.assertj.core.api.Assertions.catchThrowable
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
+import java.io.IOException
 import java.net.InetAddress
 import java.net.URI
+import java.net.UnknownHostException
 import java.net.http.HttpTimeoutException
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
@@ -81,6 +84,24 @@ class NameLookupsTest {
         // What a lookup answered is not kept: the next one asks again.
         lookUp("one.slow.example")
         assertThat(resolved).hasSize(3)
+    }
+
+    @Test
+    fun `a lookup that fails is an IOException, and an error stays the error it is`() {
+        val failures =
+            mapOf(
+                "unknown.example" to UnknownHostException("unknown.example"),
+                "forbidden.example" to SecurityException("not allowed"),
+                "memory.example" to OutOfMemoryError("Java heap space"),
+            )
+        val failing = NameLookups { host -> throw failures.getValue(host) }
+
+        fun failureOf(host: String) = catchThrowable { failing.addressesOf(host, FetchDeadline(PATIENCE)) }
+        assertThat(failureOf("unknown.example")).isSameAs(failures["unknown.example"])
+        assertThat(failureOf("forbidden.example"))
+            .isInstanceOf(IOException::class.java)
+            .hasCause(failures["forbidden.example"])
+        assertThat(failureOf("memory.example")).isSameAs(failures["memory.example"])
     }
 
     @Test

@@ -19,8 +19,11 @@ package dev.zilath.verifier.trust
 import dev.zilath.verifier.core.LookupSlotsTakenException
 import dev.zilath.verifier.core.TestVectors
 import dev.zilath.verifier.core.UnusableUrlException
+import dev.zilath.verifier.core.loopbackFetcher
 import dev.zilath.verifier.trust.FederationFixtures.ANCHOR_ID
 import dev.zilath.verifier.trust.FederationFixtures.LEAF_ID
+import dev.zilath.verifier.trust.FederationFixtures.anchorConfig
+import dev.zilath.verifier.trust.FederationFixtures.clock
 import dev.zilath.verifier.trust.FederationFixtures.inputFor
 import dev.zilath.verifier.trust.FederationFixtures.offlineChain
 import dev.zilath.verifier.trust.FederationFixtures.trustedKeyIds
@@ -35,6 +38,7 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.net.http.HttpTimeoutException
+import java.time.Duration
 import javax.net.ssl.SSLHandshakeException
 
 /**
@@ -133,5 +137,10 @@ class FetchFailureTest {
             assertThat(untrustedReason(decide(host) { OutOfMemoryError("Java heap space") }))
                 .isEqualTo("trust evaluation failed")
         }
+        // Nor one on the thread where the library's fetcher looks a name up.
+        val fetcher =
+            HttpFederationFetcher(loopbackFetcher(Duration.ofSeconds(5)) { throw OutOfMemoryError("Java heap space") })
+        val evaluator = FederationTrustEvaluator(anchorConfig(), fetcher, clock, offlineFallback = true)
+        assertThat(untrustedReason(evaluator.evaluate(carried))).isEqualTo("trust evaluation failed")
     }
 }
