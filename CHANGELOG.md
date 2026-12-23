@@ -23,6 +23,46 @@ that can silently let something through.
   the constructor or `copy` must pass the new argument (`null`): the class has no Java
   overloads, so Kotlin's default does not reach Java. Nothing changes for anyone who does not
   verify an mdoc: the SD-JWT VC verifier ignores the field.
+- **A claims path for an SD-JWT VC may not contain an array index.** `PresentationRequest`, and a
+  `VerificationContext` without an `mdocBinding`, throw `IllegalArgumentException` for one. The
+  position was read in the array left after the elements the holder withheld had been removed:
+  a genuine holder disclosing only the element asked for was refused, and any holder could bring
+  another element to that position. Use `null`, which selects every element, and name the ones
+  you ask for in `values`.
+- **Transaction ids are 30 characters, not 22**: a `TransactionStore` that keeps them in a column
+  of fixed width must allow it. The last 8 are a digest of the flow's client id and response URI
+  base, so every node of a deployment must be configured with the same two, and changing either
+  makes the transactions open at that moment unknown.
+- `OpenId4VpController.requestObjectByPost` and `walletResponse` take the `HttpServletRequest`.
+  This concerns only code that calls or overrides them.
+
+### Security — what the verifier now refuses
+
+- **A requested object or array whose content was all withheld no longer counts as an answer.**
+  A holder asked for `address` could present it with every member withheld: the claim was there,
+  as `{}`, and the request counted as satisfied. It now ends `QUERY_NOT_SATISFIED`, at whatever
+  depth the content was withheld; under a `null` in the path, the elements emptied this way are
+  left out of the claims. An object or array is an answer when something in it is disclosed, or
+  when the issuer signed it with nothing to disclose. One the issuer signed empty and padded with
+  decoy digests is refused as well: the two cannot be told apart.
+- **Disclosures chained through each other's digests are bounded.** Each was measured on its own,
+  and a chain of them could exhaust the memory of the process once applied. It took a key that the
+  `TrustEvaluator` trusts for some credential type, whichever type was asked for. A credential
+  that would nest more than 32 levels is `MALFORMED`, before it is recreated. The checks that need only the signed payload and the key
+  binding now come before that step: a presentation with two defects may be refused for the
+  other one.
+- **The JSON of a wallet response is bounded before it is parsed**: 8 levels of nesting and 512
+  structural characters, for the protected header of the encrypted response too. Within the size
+  limit, a text made of brackets alone took many times its length in memory.
+- **A form the servlet container cannot decode is answered with a fixed 400**, and its raw value
+  no longer reaches the log. The container's exception quotes it, line breaks included.
+
+### Security — flows that share a store
+
+- **A flow no longer completes a transaction another flow of the same kind opened.** With two
+  relying parties on one `TransactionStore`, either could verify the other's transaction under
+  its own trust and status rules. The id now tells them apart, except for two flows with the same
+  client id and response URI base.
 
 ### Security — what the verifier now keeps of a request with `claim_sets`
 
@@ -59,6 +99,21 @@ that can silently let something through.
   store's sweep ran between the flow's reading of the clock and its write, the outcome stayed in
   an entry already swept, claims included, until the entry was removed: up to a minute and a half
   after the expiry instead of the documented 30 seconds. No read returned it.
+
+### Changed
+
+- **The entity configuration publishes `authorization_signed_response_alg`** (`ES256`), and
+  `redirect_uris` for a cross-device-only relying party too, as an empty list: the production
+  anchor's policy marks both essential, and without them it refused the relying party. The
+  response endpoint now reads a response signed and then encrypted, which is what the first
+  parameter asks a wallet for. The signature is not verified, and nothing relies on it: the
+  response is bound by the key it is encrypted to, its `state` and the key binding inside it.
+- **The starter moves to Spring Boot 4.1.4**, which manages Spring Framework 7.0.12 and Tomcat
+  11.0.30, past the advisories published since Spring Boot 4.1.1; its Gradle constraints on
+  Tomcat are gone. Those on Jackson stay, at 3.1.10: Spring Boot 4.1.4 manages 3.1.9, and
+  GHSA-qfgh-52x5-cx93, in `jackson-core`, is fixed in 3.1.10. **An application that takes its
+  versions from Spring Boot's dependency management has to move to 4.1.4 and raise Jackson
+  itself.** The other modules contain neither Tomcat nor Jackson.
 
 ### Added
 
@@ -370,8 +425,8 @@ that started it, and the README gains a guide for Spring Security, tested by the
   `authorization_encrypted_response_enc` alongside their current names, and `contacts`, now
   required. One parameter the policy marks essential, `authorization_signed_response_alg`,
   is left out on purpose: it would ask wallets to sign the response inside the JWE, a form
-  the flow does not read. A cross-device-only relying party, which has no redirect, leaves
-  out `redirect_uris` too, so it cannot satisfy that policy. The `trust_chain` of a request
+  this release's flow does not read. A cross-device-only relying party, which has no redirect,
+  leaves out `redirect_uris` too, so it cannot satisfy that policy. The `trust_chain` of a request
   object is never sent expired, and can come from a `TrustChainSource`.
 - **The starter** answers the wallet with the statuses IT-Wallet 1.4.6 §12.2.1.6.1
   tabulates, 403, 400 or 500, with a fixed description instead of the rejection reason; serves

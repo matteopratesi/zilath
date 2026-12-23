@@ -167,7 +167,9 @@ retention rules in §6, because a receipt linked to a person is still personal d
   description per status, and keeps the reason code and `detail` in the log, bounded to
   one line. That holds for what reaches the controller: a request Spring or the servlet
   container refuses before then gets their own error answer, without the endpoints'
-  `Cache-Control: no-store`, and is logged as they decide, a stack trace included.
+  `Cache-Control: no-store`, and is logged as they decide, a stack trace included. A form
+  that cannot be decoded is the exception: the endpoints answer it with their own 400 and log
+  one fixed phrase, with nothing taken from the request.
 - **On the IT-Wallet profile, responses are encrypted and not merely signed.** `direct_post.jwt`
   with ECDH-ES and A256GCM or A128GCM: the presentation is unreadable to anything between wallet
   and verifier. Each transaction publishes an encryption key of its own, whose private half

@@ -117,7 +117,10 @@ are not bugs; a report about them will be closed with a pointer here.
    signature is checked, and, for a presentation that passes the checks before it, a status
    list; the library caches neither. A clustered deployment needs its own `TransactionStore` — the starter
    uses the application's bean when there is one — with the properties listed in that
-   interface's documentation.
+   interface's documentation. Give a store one flow of each kind: two flows with the same
+   client id and response URI base are not told apart, and either completes the other's
+   transactions under its own trust and status rules. The digest that ends a transaction id
+   is made of public values and authenticates nothing.
 4. **Trust anchors are yours to configure.** The library verifies chains against the anchor
    keys you give it, and never updates them from what the anchor publishes: when the anchor
    announces a new key, add it beside the old one before the anchor starts signing with it,
@@ -167,6 +170,10 @@ are not bugs; a report about them will be closed with a pointer here.
    and never set the `MULTIPAZ_DEBUG` environment variable in production: with it, the malformed
    item is logged as well.
 
+9. **What reads a request before the starter's controllers logs it as it decides.** The two POST
+   endpoints keep a form the container cannot decode out of the log. A filter of the application
+   that reads the parameters first meets the container's exception, which quotes the raw value.
+
 ## Production readiness
 
 **0.3.0 cannot verify any genuine European Disability Card in the production IT-Wallet
@@ -211,6 +218,9 @@ read, so once the issuer drops a key, every card signed under it is refused.
 `request_uris`, `response_uris` and `redirect_uris` it attests are the configured bases, and
 what it sends appends the transaction id: a wallet that compares them for equality would refuse
 it. Which comparison a wallet makes has not been observed.
+
+**An object or array the issuer signed empty and padded with decoy digests is refused** when the
+query names it (`QUERY_NOT_SATISFIED`): it cannot be told from one whose content was withheld.
 
 **Age verification has met one wallet, in its test environment.** The response the tests replay
 was made by the app "AltID StableTest", build 1.3.0, on 2026-12-18, and
