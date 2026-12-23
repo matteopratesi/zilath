@@ -59,13 +59,12 @@ class HttpDocumentFetcherTest {
             "metadata.example" to listOf("169.254.169.254"),
             "mixed.example" to listOf("93.184.215.14", "192.168.1.10"),
             "nothing.example" to emptyList(),
-            // Answered late or held shut below; never reached, whatever they answer.
+            // Answered late below; never reached, whatever it answers.
             "slow.example" to listOf("10.0.0.6"),
-            "blocked.example" to listOf("10.0.0.7"),
         )
     private val resolved = ConcurrentLinkedQueue<String>()
 
-    /** Held shut, it keeps every lookup of `blocked.example` from answering; counts them in. */
+    /** Held shut, it keeps every lookup of a `blocked` name from answering; counts them in. */
     private val release = CountDownLatch(1)
     private val blockedLookups = CountDownLatch(HttpDocumentFetcher.MAX_CONCURRENT_LOOKUPS)
 
@@ -78,14 +77,13 @@ class HttpDocumentFetcherTest {
             sslContext = null,
             resolve = { host ->
                 resolved += host
-                when (host) {
-                    "slow.example" -> Thread.sleep(STALL.toMillis())
-                    "blocked.example" -> {
-                        blockedLookups.countDown()
-                        release.await()
-                    }
+                if (host == "slow.example") Thread.sleep(STALL.toMillis())
+                if (host.startsWith("blocked")) {
+                    blockedLookups.countDown()
+                    release.await()
                 }
-                names[host]?.map(InetAddress::getByName) ?: InetAddress.getAllByName(host).toList()
+                val addresses = if (host.startsWith("blocked")) listOf("10.0.0.7") else names[host]
+                addresses?.map(InetAddress::getByName) ?: InetAddress.getAllByName(host).toList()
             },
         )
 
@@ -195,11 +193,11 @@ class HttpDocumentFetcherTest {
         val callers = Executors.newFixedThreadPool(HttpDocumentFetcher.MAX_CONCURRENT_LOOKUPS)
         try {
             repeat(HttpDocumentFetcher.MAX_CONCURRENT_LOOKUPS) {
-                callers.submit { runCatching { fetcher.fetch("https://blocked.example/status/1") } }
+                callers.submit { runCatching { fetcher.fetch("https://blocked$it.example/status/1") } }
             }
             assertThat(blockedLookups.await(STALL.toMillis(), TimeUnit.MILLISECONDS)).isTrue()
             assertThatThrownBy { fetcher.fetch("$base/document") }
-                .isInstanceOf(IOException::class.java)
+                .isInstanceOf(LookupSlotsTakenException::class.java)
                 .hasMessage(
                     "refused: ${HttpDocumentFetcher.MAX_CONCURRENT_LOOKUPS} name lookups already in progress",
                 )
@@ -207,6 +205,27 @@ class HttpDocumentFetcherTest {
             release.countDown()
             // Once the lookups return, their threads are free again.
             awaitCondition { runCatching { fetcher.fetch("$base/document") }.isSuccess }
+        } finally {
+            callers.shutdownNow()
+        }
+    }
+
+    @OptIn(InternalZilathApi::class)
+    @Test
+    fun `the hosts a trust evaluator depends on are reached while strangers hold every lookup`() {
+        val fetcher = fetcher()
+        val callers = Executors.newFixedThreadPool(HttpDocumentFetcher.MAX_CONCURRENT_LOOKUPS)
+        try {
+            repeat(HttpDocumentFetcher.MAX_CONCURRENT_LOOKUPS) {
+                callers.submit { runCatching { fetcher.fetch("https://blocked$it.example/status/1") } }
+            }
+            assertThat(blockedLookups.await(STALL.toMillis(), TimeUnit.MILLISECONDS)).isTrue()
+            fetcher.keepRoomFor("https://ta.example", "https://fetch.example/fetch", listOf(base), Duration.ofHours(1))
+            assertThat(fetcher.fetch("$base/document")).isEqualTo("the document")
+            assertThatThrownBy { fetcher.fetch("http://localhost:${server.address.port}/document") }
+                .isInstanceOf(LookupSlotsTakenException::class.java)
+            fetcher.keepRoomFor("https://ta.example", "http://localhost/fetch", emptyList(), Duration.ZERO)
+            assertThat(fetcher.fetch("http://localhost:${server.address.port}/document")).isEqualTo("the document")
         } finally {
             callers.shutdownNow()
         }
