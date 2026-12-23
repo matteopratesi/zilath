@@ -62,9 +62,8 @@ data class OpenId4VpProperties(
     val walletAuthorizationScheme: String = "openid4vp://",
     val transactionTimeToLiveSeconds: Long = DEFAULT_TTL_SECONDS,
     /** Same-device callback base, e.g. `https://rp.example/cb`; empty = cross-device only.
-     *  It is also the `redirect_uris` of the federation entity configuration: a
-     *  cross-device-only RP publishes none, and so cannot satisfy the production IT-Wallet
-     *  anchor's policy, which marks it essential. */
+     *  It is also the `redirect_uris` of the federation entity configuration, an empty list
+     *  for a cross-device-only RP. */
     val sameDeviceCallbackBase: String = "",
     /**
      * The largest wallet response the flow decodes, in characters of the form body: a larger

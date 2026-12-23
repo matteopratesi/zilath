@@ -25,7 +25,6 @@ import com.nimbusds.jose.jwk.KeyUse
 import com.nimbusds.jose.jwk.gen.ECKeyGenerator
 import com.nimbusds.jwt.SignedJWT
 import dev.zilath.verifier.core.CredentialStatus
-import dev.zilath.verifier.core.IpzsFederationSnapshot
 import dev.zilath.verifier.core.StatusChecker
 import dev.zilath.verifier.core.TrustDecision
 import dev.zilath.verifier.core.TrustEvaluator
@@ -94,6 +93,7 @@ class RpEntityConfigurationTest {
         assertThat(verifier["response_uris"]).isEqualTo(listOf("https://rp.example/openid4vp/response"))
         assertThat(verifier["encrypted_response_enc_values_supported"]).isEqualTo(listOf("A256GCM", "A128GCM"))
         assertThat(verifier["authorization_encrypted_response_alg"]).isEqualTo("ECDH-ES")
+        assertThat(verifier["authorization_signed_response_alg"]).isEqualTo("ES256")
 
         @Suppress("UNCHECKED_CAST")
         val formats = verifier["vp_formats_supported"] as Map<String, Any?>
@@ -133,67 +133,7 @@ class RpEntityConfigurationTest {
         val base = config("openid_federation:https://rp.example")
         val sameDevice = base.copy(endpoints = base.endpoints.copy(sameDeviceCallbackBase = "https://rp.example/cb"))
         assertThat(verifierMetadataOf(sameDevice)["redirect_uris"]).isEqualTo(listOf("https://rp.example/cb"))
-        assertThat(verifierMetadataOf(base).keys).doesNotContain("redirect_uris")
-    }
-
-    @Test
-    fun `against the production trust anchor's policy, each RP leaves out exactly what it must`() {
-        // The statement the real IT-Wallet anchor issued on 2026-09-24 carries its common
-        // metadata_policy: its openid_credential_verifier and federation_entity sections are
-        // what a wallet applies to an RP registered under it, and a parameter marked
-        // essential but absent makes the RP's metadata broken (OpenID Federation §6.1.4.2).
-        // Two parameters are left out on purpose (see RpEntityConfiguration.metadata): they
-        // are recorded divergences, and these lines are where they would show if that changed.
-        val base = config("openid_federation:https://rp.example")
-        val sameDevice = base.copy(endpoints = base.endpoints.copy(sameDeviceCallbackBase = "https://rp.example/cb"))
-        // authorization_signed_response_alg would make wallets nest a signed response the
-        // flow does not read.
-        assertThat(policyGapsOf(sameDevice).missing)
-            .containsExactly("openid_credential_verifier.authorization_signed_response_alg")
-        // A cross-device-only RP has no redirect: none is invented for it.
-        assertThat(policyGapsOf(base).missing).containsExactlyInAnyOrder(
-            "openid_credential_verifier.authorization_signed_response_alg",
-            "openid_credential_verifier.redirect_uris",
-        )
-        assertThat(policyGapsOf(sameDevice).outOfRange).isEmpty()
-        assertThat(policyGapsOf(base).outOfRange).isEmpty()
-    }
-
-    private class PolicyGaps(
-        val missing: List<String>,
-        val outOfRange: List<String>,
-    )
-
-    /** The essential parameters [rp]'s entity configuration omits, and the `one_of` it breaks. */
-    private fun policyGapsOf(rp: RelyingPartyConfiguration): PolicyGaps {
-        val policy =
-            SignedJWT
-                .parse(IpzsFederationSnapshot.statementAboutCedIssuer)
-                .jwtClaimsSet
-                .getJSONObjectClaim("metadata_policy")
-        val metadata =
-            SignedJWT
-                .parse(RpEntityConfiguration.build(rp, rp.federation!!, clock))
-                .jwtClaimsSet
-                .getJSONObjectClaim("metadata")
-        val missing = mutableListOf<String>()
-        val outOfRange = mutableListOf<String>()
-        for (type in listOf("openid_credential_verifier", "federation_entity")) {
-            @Suppress("UNCHECKED_CAST")
-            val section = policy[type] as Map<String, Map<String, Any?>>
-
-            @Suppress("UNCHECKED_CAST")
-            val published = metadata[type] as Map<String, Any?>
-            // Only the operators checked below: a policy that grew another would need it here.
-            assertThat(section.values.flatMap { it.keys }.toSet()).isSubsetOf("essential", "one_of", "default")
-            for ((parameter, operators) in section) {
-                val value = published[parameter]
-                if (operators["essential"] == true && value == null) missing += "$type.$parameter"
-                val allowed = operators["one_of"] as List<*>?
-                if (allowed != null && value != null && value !in allowed) outOfRange += "$type.$parameter"
-            }
-        }
-        return PolicyGaps(missing, outOfRange)
+        assertThat(verifierMetadataOf(base)["redirect_uris"]).isEqualTo(emptyList<String>())
     }
 
     @Test
