@@ -148,7 +148,8 @@ With `offlineFallback`, off by default:
 - **A trust evaluation starts no fetch after `maxEvaluationTime`** and makes 12 at most, or as many
   as one walk of `maxChainLength` takes when that is more. It had no limit of its own. The default
   leaves room for three hosts that each keep the library's fetcher waiting to the end; an issuer
-  behind more of them is refused, where it was trusted later.
+  behind more of them, the other superiors it lists included, is refused, where it was trusted
+  later.
 - **The anchor configuration that may close a `trust_chain` is held to its shape only**: nothing in
   it is used, and checking its signature refused chains made before the anchor changed its key.
 - **The entity configuration publishes `authorization_signed_response_alg`** (`ES256`), and
@@ -157,6 +158,9 @@ With `offlineFallback`, off by default:
   response endpoint now reads a response signed and then encrypted, which is what the first
   parameter asks a wallet for. The signature is not verified, and nothing relies on it: the
   response is bound by the key it is encrypted to, its `state` and the key binding inside it.
+  Version 0.5.0 cannot read such a response. Upgrade together every node that receives
+  responses, or serve the old entity configuration until the last one is upgraded: a signed
+  response that reaches a node of 0.5.0 is refused and its transaction spent.
 - **The starter moves to Spring Boot 4.1.4**, which manages Spring Framework 7.0.12 and Tomcat
   11.0.30, past the advisories published since Spring Boot 4.1.1; its Gradle constraints on
   Tomcat are gone. Those on Jackson stay, at 3.1.10: Spring Boot 4.1.4 manages 3.1.9, and
