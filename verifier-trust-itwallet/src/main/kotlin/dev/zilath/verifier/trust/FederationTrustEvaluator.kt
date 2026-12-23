@@ -80,6 +80,12 @@ import java.time.Duration
  * rotated out is trusted, while its host does not answer, up to the `exp` of the configuration
  * the credential carries — which has no cap, and is a year away for the production issuer's.
  *
+ * One case is refused on purpose. When an issuer changes its federation key and, within the day,
+ * neither it nor its superior can be reached, its cards from before the change are untrusted until
+ * the superior answers: the statement they carry attests the old key, and the remembered
+ * configuration is signed with the new one. Going back to the carried configuration would take
+ * back a key the issuer may have changed because it was stolen.
+ *
  * Every subordinate statement must be valid for at most `maxStatementLifetime`, 24 hours by
  * default: IT-Wallet 1.4.6 §6.11.1 wants a revocation propagated within 24 hours, so a
  * trust chain must not be valid for longer than that, and a chain expires with its
@@ -115,9 +121,10 @@ class FederationTrustEvaluator internal constructor(
      *   its document in the chain the credential carries. For a superior, the cost is not seeing
      *   its revocations until it is reachable again; for the issuer itself, whose own
      *   configuration is taken from the header too, a credential key it has rotated out may
-     *   count again meanwhile, as the class documentation says. Each time an issuer is
-     *   trusted this way the log has a warning naming the entities that did not answer, not
-     *   repeated for ten minutes.
+     *   count again meanwhile, as the class documentation says. When an issuer is
+     *   trusted this way the log has a warning naming the entities that did not answer. It is not
+     *   repeated for ten minutes for the same entities, and stops at 20 different sets of them in
+     *   that time.
      * @param maxStatementLifetime the longest a subordinate statement may be valid for.
      * @param maxEvaluationTime how long one evaluation may go on starting fetches: it ends at
      *   most one fetch later. With `offlineFallback` it must leave room for one timeout of

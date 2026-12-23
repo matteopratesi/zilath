@@ -23,6 +23,7 @@ import dev.zilath.verifier.core.TestVectors
 import dev.zilath.verifier.trust.FederationFixtures.ANCHOR_ID
 import dev.zilath.verifier.trust.FederationFixtures.INTERMEDIATE_ID
 import dev.zilath.verifier.trust.FederationFixtures.LEAF_ID
+import dev.zilath.verifier.trust.FederationFixtures.anchorConfiguration
 import dev.zilath.verifier.trust.FederationFixtures.anchorKey
 import dev.zilath.verifier.trust.FederationFixtures.inputFor
 import dev.zilath.verifier.trust.FederationFixtures.intermediateConfiguration
@@ -143,6 +144,25 @@ class RememberedConfigurationTest {
         federation.vouches(ANCHOR_ID, LEAF_ID, anchorAbout(key = newFederationKey))
         val rolled = leaf(rotatedIn, NOW + 60, federationKey = newFederationKey)
         assertThat(trustedKeyIds(decide(rolled, anchorAbout(key = newFederationKey)))).containsExactly("rotated-in")
+    }
+
+    @Test
+    fun `a card from before the issuer changed its federation key waits for the superior in a total outage`() {
+        val card = arrayOf(leaf(current, issuedAt = NOW - DAY), anchorAbout())
+        val rolled = leaf(current, federationKey = newFederationKey)
+        federation.publishes(LEAF_ID, rolled).vouches(ANCHOR_ID, LEAF_ID, anchorAbout(key = newFederationKey))
+        assertThat(trustedKeyIds(decide(*card))).containsExactly(current.keyID)
+        federation.goesSilent(LEAF_ID).goesSilent(ANCHOR_ID)
+        assertThat(untrustedReason(decide(*card))).contains("kid")
+        // The issuer's host alone changes nothing: the statement the card carries is still the old one.
+        federation.publishes(LEAF_ID, rolled)
+        assertThat(untrustedReason(decide(*card))).contains("kid")
+        // The superior alone is enough.
+        federation
+            .goesSilent(LEAF_ID)
+            .publishes(ANCHOR_ID, anchorConfiguration())
+            .vouches(ANCHOR_ID, LEAF_ID, anchorAbout(key = newFederationKey))
+        assertThat(trustedKeyIds(decide(*card))).containsExactly(current.keyID)
     }
 
     @Test
