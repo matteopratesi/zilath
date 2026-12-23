@@ -73,21 +73,37 @@ class ChainShapeTest {
     }
 
     @Test
-    fun `the anchor's own configuration at the end of a chain must carry its jwks`() {
-        // §3.2 requires the claim of every entity statement, although this one's is not used.
-        val withoutJwks = signedStatement(anchorKey, ANCHOR_ID, ANCHOR_ID)
-        assertThat(untrustedReason(decide(FederationFixtures.offlineChain() + withoutJwks)))
-            .contains("carries no federation keys")
+    fun `a chain closed before the anchor changed its key is trusted, online and offline`() {
+        // The closing configuration is signed with the retired key, which is no longer
+        // configured. The chain that is refreshed, and decides, does not contain it.
+        val retired = ECKeyGenerator(Curve.P_256).keyID("ta-fed-retired").generate()
+        val closing = signedStatement(retired, ANCHOR_ID, ANCHOR_ID) { claim("jwks", jwksClaim(retired)) }
+        val issuedBefore = FederationFixtures.offlineChain() + closing
+        assertThat(trustedKeyIds(decide(issuedBefore))).containsExactly(TestVectors.issuerEcKey.keyID)
+        val online =
+            FederationTrustEvaluator(
+                FederationFixtures.anchorConfig(),
+                FederationFixtures.directFederation(),
+                FederationFixtures.clock,
+            )
+        assertThat(trustedKeyIds(online.evaluate(inputFor(trustChain = issuedBefore))))
+            .containsExactly(TestVectors.issuerEcKey.keyID)
     }
 
     @Test
-    fun `a closing anchor configuration must be the anchor's, although nothing in it is used`() {
-        // §10.2: the last statement's signature validates with a key of the trust anchor. A
-        // refreshed chain leaves the closing configuration out, so this is checked with the
-        // shape, before any fetch.
+    fun `a closing anchor configuration needs neither keys nor a signature that verifies, but the anchor's name`() {
+        // Nothing in it is used, whoever wrote it.
         val impostor = ECKeyGenerator(Curve.P_256).keyID(anchorKey.keyID).generate()
         val forged = signedStatement(impostor, ANCHOR_ID, ANCHOR_ID) { claim("jwks", jwksClaim(impostor)) }
-        assertThat(untrustedReason(decide(FederationFixtures.offlineChain() + forged))).contains("does not verify")
+        val withoutJwks = signedStatement(anchorKey, ANCHOR_ID, ANCHOR_ID)
+        for (closing in listOf(forged, withoutJwks)) {
+            assertThat(trustedKeyIds(decide(FederationFixtures.offlineChain() + closing)))
+                .containsExactly(TestVectors.issuerEcKey.keyID)
+        }
+        val another = "https://other-anchor.example"
+        val anothers = signedStatement(impostor, another, another) { claim("jwks", jwksClaim(impostor)) }
+        assertThat(untrustedReason(decide(FederationFixtures.offlineChain() + anothers)))
+            .contains("does not end at the configured trust anchor")
     }
 
     @Test
@@ -218,7 +234,7 @@ class ChainShapeTest {
     fun `behind the anchor's own configuration its statement is still checked against the configured keys`() {
         // The configuration is signed by the configured key but publishes another one; the
         // anchor's statement is signed with that other key. §4: the out-of-band keys verify
-        // both, and what the configuration says about itself does not replace them. The
+        // it, and what the configuration says about itself does not replace them. The
         // other key even reuses the configured kid, so only the key material tells them apart.
         val unconfigured = ECKeyGenerator(Curve.P_256).keyID(anchorKey.keyID).generate()
         val chain =

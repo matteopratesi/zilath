@@ -64,11 +64,14 @@ private fun endsWithOwnConfiguration(statements: List<EntityStatement>): Boolean
  * ES[0] is the leaf's entity configuration; every statement after it is a subordinate
  * statement (`iss` != `sub`) about the entity before it; the chain closes with the
  * configured anchor's statement, optionally followed by the anchor's own entity
- * configuration. The fourth internal review found the middle rule missing: the chain
- * `[leaf, leaf, anchor's statement]` linked and verified, and made the leaf its own
- * "immediate superior" — the metadata the anchor imposed on it in its statement was
- * overlaid by the leaf's own and vanished, and a `metadata_policy` the leaf wrote into its
- * own configuration was applied as if a superior had.
+ * configuration. That one is held to this shape and then left out: nothing in it is used, so
+ * its keys and its signature are not checked. The anchor's keys are the configured ones, and a
+ * chain made before the anchor changed its key closes with a configuration none of them signed.
+ *
+ * Without the middle rule the chain `[leaf, leaf, anchor's statement]` links and verifies, and
+ * makes the leaf its own "immediate superior": the metadata the anchor imposes on it in its
+ * statement is overlaid by the leaf's own and vanishes, and a `metadata_policy` the leaf
+ * writes into its own configuration is applied as if a superior had.
  */
 internal fun subordinateStatementsOf(
     statements: List<EntityStatement>,
@@ -97,7 +100,6 @@ internal fun subordinateStatementsOf(
         trustFail("the leaf's superior in the chain is not among its authority_hints")
     }
     checkClaimsBelongToTheirKind(listOfNotNull(leaf, last.takeIf { endsWithAnchorConfiguration }), subordinates)
-    if (endsWithAnchorConfiguration) checkClosingAnchorConfiguration(last, statements.size - 1, anchor)
     return subordinates
 }
 
@@ -146,26 +148,6 @@ private fun checkClaimsBelongToTheirKind(
         if (CONFIGURATION_ONLY_CLAIMS.any(statement::hasClaim)) {
             trustFail("a subordinate statement carries claims only an entity configuration may")
         }
-    }
-}
-
-/**
- * The anchor's own configuration closing a chain (OID-FED §4: optional) carries nothing the
- * decision uses — the anchor's keys are the configured ones — and a refreshed chain leaves
- * it out. It is still held to what §3.2 and §10.2 ask of it, here, before anything is
- * fetched: a `jwks`, and a signature by the configured key its `kid` names.
- */
-private fun checkClosingAnchorConfiguration(
-    configuration: EntityStatement,
-    position: Int,
-    anchor: TrustAnchorConfig,
-) {
-    if (configuration.federationJwks.isEmpty()) {
-        trustFail("the statement at chain position $position carries no federation keys")
-    }
-    requireAcceptedAlgorithm(configuration, "the statement at chain position $position")
-    if (!verifiesWithAny(configuration.jwt, listOf(keyNamedBy(configuration, anchor.federationKeys)))) {
-        trustFail("the signature of the statement at chain position $position does not verify")
     }
 }
 
