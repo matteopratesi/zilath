@@ -39,6 +39,12 @@ internal class ResolvedChain(
     val links: List<Link>,
 ) {
     val statements: List<EntityStatement> get() = listOf(leaf) + links.map { it.statement }
+
+    /** The entities that were asked and did not answer, whose documents here are not today's. */
+    val unanswered: List<String>
+        get() =
+            listOfNotNull(leaf.subject.takeUnless { isLeafFetched }) +
+                links.filter { it.fetchEndpoint == null }.map { it.statement.issuer }
 }
 
 /**

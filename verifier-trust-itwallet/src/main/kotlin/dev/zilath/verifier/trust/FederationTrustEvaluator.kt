@@ -109,7 +109,9 @@ class FederationTrustEvaluator internal constructor(
      *   its document in the chain the credential carries. For a superior, the cost is not seeing
      *   its revocations until it is reachable again; for the issuer itself, whose own
      *   configuration is taken from the header too, a credential key it has rotated out may
-     *   count again meanwhile, as the class documentation says.
+     *   count again meanwhile, as the class documentation says. Each time an issuer is
+     *   trusted this way the log has a warning naming the entities that did not answer, not
+     *   repeated for ten minutes.
      * @param maxStatementLifetime the longest a subordinate statement may be valid for.
      * @param maxEvaluationTime how long one evaluation may go on starting fetches: it ends at
      *   most one fetch later. Twenty seconds by default, twice what [HttpFederationFetcher]
@@ -134,6 +136,7 @@ class FederationTrustEvaluator internal constructor(
     )
 
     private val leaves = LeafMemory()
+    private val fallbackLog = FallbackLog(nanoTime)
 
     init {
         require(rules.maxStatementLifetime > Duration.ZERO) { "the maximum statement lifetime must be positive" }
@@ -178,6 +181,7 @@ class FederationTrustEvaluator internal constructor(
      */
     private fun learnFrom(chain: ResolvedChain) {
         if (offlineFallback && chain.isLeafFetched) leaves.remember(chain.leaf)
+        if (chain.unanswered.isNotEmpty()) fallbackLog.warn(chain.unanswered)
     }
 }
 
