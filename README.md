@@ -87,7 +87,8 @@ of one combination, the first that is satisfied, and no longer every claim that 
 For an outcome read around the expiry of its transaction, expect `Expired` where 0.5.0 could
 still hand out the claims. A claims path for an SD-JWT VC may no longer index an array: use
 `null`, and name the elements in `values`. A requested object or array with all its content
-withheld is now `QUERY_NOT_SATISFIED`. Transaction ids are 30 characters, for a
+withheld is now `QUERY_NOT_SATISFIED`. `FederationTrustEvaluator` tries every superior an issuer
+lists, and gives up after 20 seconds, a new parameter. Transaction ids are 30 characters, for a
 `TransactionStore` that keeps them in a fixed width. The starter moves to Spring Boot 4.1.4 and
 raises Jackson to 3.1.10; an application built with Spring Boot's dependency management takes
 these versions from its own BOM, and has to do both itself. The changelog's 0.6.0 section has
@@ -231,7 +232,8 @@ enforce on its own — timeouts, response size, redirects, private address range
 [SECURITY.md](SECURITY.md) and [docs/privacy-by-design.md](docs/privacy-by-design.md) §5.
 `HttpDocumentFetcher` enforces all of it over the JDK's sockets and TLS, connecting only
 to the addresses it checked — through no proxy, as SECURITY.md says; `HttpFederationFetcher`
-does the same for a `FederationTrustEvaluator`:
+does the same for a `FederationTrustEvaluator`. Keep one evaluator for the life of the
+application, and give the status lists a fetcher of their own:
 
 ```kotlin
 @Bean

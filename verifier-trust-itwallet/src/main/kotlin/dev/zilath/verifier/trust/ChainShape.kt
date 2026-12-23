@@ -128,9 +128,10 @@ private fun checkEndsAndLinks(
 
 /**
  * OID-FED §3.2: metadata_policy, metadata_policy_crit, constraints and source_endpoint
- * belong to subordinate statements only. In an entity configuration they are not ignored —
- * which is how the leaf's was treated — nor applied — which is how a trailing anchor
- * configuration's was: the statement is malformed.
+ * belong to subordinate statements only. In the leaf's configuration, and in one of the
+ * anchor's that closes a provided chain, they are neither ignored nor applied: the statement is
+ * malformed. In the configuration of a superior fetched online, which is no part of the chain,
+ * they are ignored.
  */
 private fun checkClaimsBelongToTheirKind(
     configurations: List<EntityStatement>,

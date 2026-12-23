@@ -35,6 +35,39 @@ that can silently let something through.
   makes the transactions open at that moment unknown.
 - `OpenId4VpController.requestObjectByPost` and `walletResponse` take the `HttpServletRequest`.
   This concerns only code that calls or overrides them.
+- `FederationTrustEvaluator` has a last parameter, `maxEvaluationTime`, 20 seconds by default.
+  Kotlin sources compile as they did; Java sources have to pass it, and binaries do not link.
+
+### Security — what a stranger could make the network code do
+
+These are in 0.4.0 and 0.5.0, in `HttpDocumentFetcher` and in `HttpFederationFetcher` over it.
+Whoever can present a credential reaches them, before any signature of it is trusted: **an
+application that uses either fetcher should move to this release.**
+
+- **Names that do not resolve could keep every issuer out.** A lookup cannot be stopped, a fetcher
+  runs 16 at most, and names chosen by whoever presented a credential could hold them all: genuine
+  holders were then refused, or, with `offlineFallback`, trusted on the chain their credential
+  carries without a word from the federation. There is now one lookup at a time for a host, and
+  the hosts of the trust anchor and of chains that validated have room apart.
+- **A fetch could outlast its time limit without end.** The limit bounded the wait for each byte,
+  and a server that sent its TLS records a byte at a time, or stopped reading, held the thread for
+  as long as it liked. The socket is now closed when the time is over.
+- **A long URL could hold a processor.** Writing it in ASCII normalizes it, in a time that grows
+  with the square of its length for some sequences of characters. A URL over 8 KiB is now refused
+  before it is read.
+
+### Security — what counts as an outage of the federation
+
+With `offlineFallback`, off by default:
+
+- **What went wrong on this side no longer counts as an outage.** With all the lookups taken, the
+  thread interrupted or an error of the JVM, the chain the credential carries was used although no
+  superior had been asked. The issuer is now untrusted.
+- **A credential key the issuer rotated out no longer comes back once its host has been seen.**
+  When that host does not answer, what it last served in a chain that validated is used rather
+  than the older configuration the credential carries. The memory is the evaluator's, and starts
+  empty.
+- A warning in the log names the entities that did not answer when an issuer is trusted this way.
 
 ### Security — what the verifier now refuses
 
@@ -102,6 +135,15 @@ that can silently let something through.
 
 ### Changed
 
+- **An issuer is trusted through any of its `authority_hints`, not only the first**, and a
+  superior that does not answer or does not know it gives way to the next.
+- **With `offlineFallback` the online resolution comes first**, so a credential issued before its
+  issuer changed superior is accepted.
+- **A trust evaluation starts no fetch after `maxEvaluationTime`** and makes 12 at most, or as many
+  as one walk of `maxChainLength` takes when that is more. It had no limit of its own. Issuers behind
+  several hosts that each keep it waiting to the end are refused, where they were trusted later.
+- **The anchor configuration that may close a `trust_chain` is held to its shape only**: nothing in
+  it is used, and checking its signature refused chains made before the anchor changed its key.
 - **The entity configuration publishes `authorization_signed_response_alg`** (`ES256`), and
   `redirect_uris` for a cross-device-only relying party too, as an empty list: the production
   anchor's policy marks both essential, and without them it refused the relying party. The
@@ -117,6 +159,8 @@ that can silently let something through.
 
 ### Added
 
+- `UnusableUrlException` and `LookupSlotsTakenException`, both `IOException`s, for the two refusals
+  of `HttpDocumentFetcher` that say nothing about the server.
 - `verifier-mdoc`, a new module for ISO/IEC 18013-5 mdoc verification, with Multipaz 0.103.0
   as the one new dependency. `MdocCredentialVerifier` verifies a DeviceResponse with one
   document, presented over OpenID4VP, and hands over the requested elements the issuer signed and

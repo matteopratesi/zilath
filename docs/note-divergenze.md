@@ -29,12 +29,12 @@ not been run yet.
   resolution. The library checks a provided chain's shape and anchor and then refreshes it
   online, since IT-Wallet 1.4.6 §6.9 and §6.12.1 want revocation verifiable online and a
   provided chain refreshed when a connection is available; `FederationTrustEvaluator`'s
-  `offlineFallback` takes a statement from the header only when it cannot be fetched at
-  all. One limit comes from the JOSE library, not from the specifications: Nimbus JOSE+JWT
-  refuses a header over 20,000 characters, and the production disability card issuer's
-  entity configuration alone is 39,668. A credential embedding that chain is rejected
-  (`MALFORMED`, "issuer JWT header exceeds the parser limit"); one without it is resolved
-  online.
+  `offlineFallback` takes a document from the header only when the federation could not be
+  reached and that document cannot be fetched. One limit comes from the JOSE library, not
+  from the specifications: Nimbus JOSE+JWT refuses a header over 20,000 characters, and the
+  production disability card issuer's entity configuration alone is 39,668. A credential
+  embedding that chain is rejected (`MALFORMED`, "issuer JWT header exceeds the parser
+  limit"); one without it is resolved online.
 - The statement about the mock issuer, the second element of that `trust_chain`, is a
   subordinate statement that carries `authority_hints: []` (reported:
   pagopa/wallet-conformance-test#238, open on 2026-10-16). OpenID Federation 1.0 §3.1.2 and

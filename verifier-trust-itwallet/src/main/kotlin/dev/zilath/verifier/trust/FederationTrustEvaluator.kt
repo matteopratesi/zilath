@@ -45,14 +45,16 @@ import java.time.Duration
  *    and never changes, and taking it kept an issuer trusted until its statements expired,
  *    however long ago its superior withdrew it; IT-Wallet 1.4.6 §6.9 and §6.12.1 require the
  *    chain to be verifiable online and refreshed when a connection is available. A statement the
- *    superior no longer serves is a revocation.
+ *    superior no longer serves is a revocation, by that superior: another one the issuer lists,
+ *    and the anchor vouches for, may still vouch for it.
  * 3. With `offlineFallback`, a `trust_chain`, and a federation that could not be reached — no
  *    path led to the anchor and one of the entities asked did not answer — the chain is
  *    refreshed along its own path. Each superior on it, from the anchor down, is asked for its
  *    statement about the entity below it, and the leaf last for its configuration. Only a
  *    document that cannot be fetched at all is replaced by the copy the chain carries; an expired
  *    copy is then untrusted. Every answer that comes back is final, including "no such
- *    statement": a withdrawn statement is missed only while the superior that withdrew it
+ *    statement", which only a [FederationDocumentNotFoundException] says: another status counts
+ *    as no answer. A withdrawn statement is missed only while the superior that withdrew it
  *    cannot be reached.
  * 4. The chain is validated, whichever way it came together. One that reaches the anchor and does
  *    not validate is untrusted: nothing else is tried.

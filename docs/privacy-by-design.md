@@ -222,7 +222,8 @@ An honest list is more useful than a short one.
 7. **`StatusListFetcher` is yours, and this library cannot see past it.** Validation stops
    at the token; your fetcher enforces TLS and certificate validation, or nothing does.
    `HttpDocumentFetcher` is the library's own, and gets right both things below, within the
-   limits SECURITY.md boundary 1 states; a fetcher you write yourself has to.
+   limits SECURITY.md boundary 1 states; a fetcher you write yourself has to. Give the status
+   lists one of their own, not the federation's.
 
    Two things to get right in that fetcher. **Set
    aggressive connect and read timeouts**: the URI comes from the credential, so a slow or

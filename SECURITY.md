@@ -94,6 +94,12 @@ are not bugs; a report about them will be closed with a pointer here.
    name lookup, and response size are bounded — or write one of your own that does. They
    use none of the JVM's proxy settings: a deployment that must reach the internet through
    a proxy needs a fetcher of its own, and then the proxy's rules are the boundary.
+   A lookup cannot be stopped, so a fetcher runs at most 16 at a time for names that come from
+   documents nobody has verified; the hosts of the trust anchor, and those of chains that
+   validated, have room of their own. While strangers' names hold the 16, an issuer not seen
+   since the process started is refused, never trusted on the chain it carries. A fetcher that
+   wraps `HttpFederationFetcher` gets no such room, and the status lists should have an
+   `HttpDocumentFetcher` of their own.
 2. **Transaction identifiers are public; poll tokens are not.** A transaction id is in the
    QR code, in `state`, in the request and response URIs and in the same-device link:
    anyone who sees the checkout's screen has it. It authorises posting to the OpenID4VP
@@ -135,10 +141,17 @@ are not bugs; a report about them will be closed with a pointer here.
    unless the anchor's `max_path_length` or `allowed_entity_types` on every member prevents
    it (where all your issuers sit directly under the anchor, `maxChainLength = 2` does too).
    A `trust_chain` carried by a credential is refreshed online, so that a statement the
-   superior has withdrawn counts as a revocation; with `offlineFallback = true`, a statement
-   that cannot be fetched is taken from the chain, and a withdrawal is missed for as long as
-   the superior that withdrew it cannot be reached. Only a 404 or a 410 says that a document
-   is withdrawn: any other failure, whatever the status, counts as not reached.
+   superior has withdrawn counts as a revocation. With `offlineFallback = true`, and only when
+   the federation could not be reached, each superior on the carried chain is asked again, and
+   the carried copy stands in for one that does not answer: a withdrawal is missed for as long
+   as the superior that withdrew it cannot be reached. Only a 404 or a 410 says that a document
+   is withdrawn: any other status counts as no answer. The issuer's own configuration is taken
+   from the credential too, up to its `exp` (a year away for the production issuer), so a
+   credential key the issuer has rotated out counts while its host is down. Once that host has
+   answered in a chain that validated, the evaluator uses what it served instead; this memory
+   belongs to the evaluator and starts empty, so keep one for the life of the application. A
+   warning in the log names the entities that did not answer. A refused lookup, an interrupt or
+   a spent `maxEvaluationTime` is not an outage: the issuer is untrusted.
 5. **An age verification is about whoever answered, who may not be your customer.** First, what
    it says of them is in the claim and not in the outcome: `Verified` means that the document
    is genuine and answers this request, `age_over_18` may be `false`, and the application must let

@@ -40,15 +40,16 @@ import javax.net.ssl.SSLSocketFactory
  * connection (DNS rebinding) has nothing to change. Over https the TLS session is still opened
  * for the name — its SNI, and the certificate verified against it.
  *
- * The request is one HTTP/1.1 GET of at most 8 KiB, and no redirect is followed: a redirect is
- * a failure. A URL longer than that is refused before anything is done with it. The connection
- * must be made within [connectTimeout], and the whole fetch — the name lookup, the connection,
- * the TLS handshake, the response — must complete within [totalTimeout]: when that is over the
- * socket is closed under whatever the fetch is waiting for, so a server that sends a byte now
- * and then, or stops reading, holds it no longer. A body longer than [maxResponseBytes] is
- * refused as it arrives, before it is held whole. Only a 200 is a document: 404 and 410 throw
- * [DocumentNotFoundException], the server's answer that there is no such document, and anything
- * else throws an [IOException], as does a response this fetcher would have to guess how to read.
+ * The request is one HTTP/1.1 GET of at most 8 KiB, and no redirect is followed: a redirect is a
+ * failure. A URL longer than that is refused before anything is done with it. Each address of
+ * the host is given [connectTimeout] to accept, one after the other, and the whole fetch — the
+ * name lookup, the connections, the TLS handshake, the response — must complete within
+ * [totalTimeout]: when that is over the socket is closed under whatever the fetch is waiting
+ * for, so a server that sends a byte now and then, or stops reading, holds it no longer. A body
+ * longer than [maxResponseBytes] is refused as it arrives, before it is held whole. Only a 200
+ * is a document: 404 and 410 throw [DocumentNotFoundException], the server's answer that there
+ * is no such document, and anything else throws an [IOException], as does a response this
+ * fetcher would have to guess how to read.
  *
  * A lookup is not stopped when its fetch gives up on it: one that does not answer keeps its
  * thread until the resolver returns, whatever the fetch's deadline. So there is one lookup at a
@@ -188,8 +189,9 @@ class HttpDocumentFetcher internal constructor(
 
         /**
          * One mebibyte. The production IT-Wallet federation documents in the test fixtures,
-         * as served on 2026-09-24, run from 4 to 40 KB; a status list travels compressed, and
-         * one bit per credential for a million credentials is 125 KB before compression.
+         * as served on 2026-09-24, run from 4 to 40 KB. A status list travels compressed, in a
+         * token about 16/9 of its compressed size: raise this for an issuer whose list is
+         * larger, since [OAuthStatusListChecker] accepts up to 16 MiB once decompressed.
          */
         const val DEFAULT_MAX_RESPONSE_BYTES: Int = 1 shl 20
 
