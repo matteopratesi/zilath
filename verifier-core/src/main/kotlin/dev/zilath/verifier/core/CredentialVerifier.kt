@@ -94,6 +94,9 @@ data class VerificationContext(
      * it rejects every presentation with [RejectionReason.INTERNAL_ERROR], since it hands over
      * only what was requested. Its paths are then a namespace and an element.
      *
+     * For an SD-JWT VC its paths must not index an array ([ClaimPathSegment.Index]): a context
+     * without [mdocBinding] whose paths do is refused when it is built.
+     *
      * When present, a presentation that does not satisfy it is rejected with
      * [RejectionReason.QUERY_NOT_SATISFIED]: none of the combinations
      * [RequestedClaims.claimSets] allows (without `claim_sets`: all the claims) is
@@ -118,7 +121,12 @@ data class VerificationContext(
     init {
         require(expectedAudiences.isNotEmpty()) { "at least one expected audience is required" }
         require(expectedAudiences.none { it.isBlank() }) { "an expected audience must not be blank" }
+        require(mdocBinding != null || requestedClaims?.claims.orEmpty().none { it.indexesAnArray() }) {
+            "an SD-JWT VC claims path must not index an array: select elements with null and constrain them with values"
+        }
     }
+
+    private fun RequestedClaim.indexesAnArray(): Boolean = path.any { it is ClaimPathSegment.Index }
 
     companion object {
         val DEFAULT_KEY_BINDING_MAX_AGE: Duration = Duration.ofMinutes(5)

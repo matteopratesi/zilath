@@ -22,6 +22,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatIllegalArgumentException
 import org.junit.jupiter.api.Test
 
 /**
@@ -225,7 +226,7 @@ class RequestedClaimsEnforcementTest {
     }
 
     @Test
-    fun `array components select by index, null selects every element`() {
+    fun `null selects every element of an array`() {
         val compact =
             credential {
                 arrClaim("nationalities") {
@@ -235,9 +236,15 @@ class RequestedClaimsEnforcementTest {
             }
         assertThat(claimsOf(verifyWith(query(requested("nationalities", null)), compact))["nationalities"])
             .isEqualTo(json("""["IT","FR"]"""))
-        assertThat(claimsOf(verifyWith(query(requested("nationalities", 1)), compact))["nationalities"])
-            .isEqualTo(json("""["FR"]"""))
-        assertThat(verifyWith(query(requested("nationalities", 2)), compact)).isEqualTo(notSatisfied)
+    }
+
+    @Test
+    fun `an array index in an SD-JWT VC request is refused when the context is built`() {
+        for (query in listOf(query(requested("nationalities", 0)), query(requested("degrees", null, "years", 1)))) {
+            assertThatIllegalArgumentException()
+                .isThrownBy { testContext(requestedClaims = query) }
+                .withMessageContaining("null and constrain them with values")
+        }
     }
 
     @Test
@@ -259,10 +266,9 @@ class RequestedClaimsEnforcementTest {
 
     @Test
     fun `a pointer into the wrong kind of element is an error, not a match`() {
-        // OpenID4VP §7: a string component on something that is not an object, an index or
-        // null on something that is not an array, abort processing.
+        // OpenID4VP §7: a string component on something that is not an object, or null on
+        // something that is not an array, abort processing.
         assertThat(verifyWith(query(requested("given_name", "first")))).isEqualTo(notSatisfied)
-        assertThat(verifyWith(query(requested("given_name", 0)))).isEqualTo(notSatisfied)
         assertThat(verifyWith(query(requested("given_name", null)))).isEqualTo(notSatisfied)
     }
 

@@ -252,9 +252,12 @@ data class PollToken(
  * type, which is a non-empty `vct_values` or, for an mdoc, a `doctype_value`,
  * `credential_sets`, `multiple: true`, `trusted_authorities`,
  * `require_cryptographic_holder_binding: false`, or `claims`/`claim_sets` that do not follow
- * OpenID4VP 1.0 §6 and §7. For an mdoc also: no `claims`, a path that is not a namespace and an
- * element, or `intent_to_retain: true`: this library does not ask on behalf of an application
- * that keeps the values. Before the fourth internal review such a query passed
+ * OpenID4VP 1.0 §6 and §7. For an SD-JWT VC also a path with an integer component: the
+ * position of an array element in what the holder discloses is not its position in what the
+ * issuer signed, so ask with `null` and name the elements in `values`. For an mdoc also: no
+ * `claims`, a path that is not a namespace and an element, or `intent_to_retain: true`: this
+ * library does not ask on behalf of an application that keeps the values. Before the fourth
+ * internal review such a query passed
  * [VerificationFlow.start], reached the wallet inside the signed request, and then failed
  * every response as an internal error; a query asking for two credentials verified one and
  * ignored the other; and one without `vct_values` switched the credential type check off.
@@ -272,7 +275,11 @@ data class PresentationRequest(
     private val docType: String? = if (format == MSO_MDOC) docTypeOf(credentialQuery) else null
     private val vctValues: Set<String> = if (docType == null) vctValuesOf(credentialQuery) else emptySet()
     private val claims: RequestedClaims? =
-        if (docType == null) requestedClaimsOf(credentialQuery) else requestedElementsOf(credentialQuery)
+        if (docType == null) {
+            requestedClaimsOf(credentialQuery)?.also(::requireNoArrayIndex)
+        } else {
+            requestedElementsOf(credentialQuery)
+        }
 
     /** The `format` of the credential query: `dc+sd-jwt`, `vc+sd-jwt` or `mso_mdoc`. */
     fun credentialFormat(): String = format

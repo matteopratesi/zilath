@@ -45,7 +45,7 @@ class PresentationRequestTest {
                 ced(
                     """"claims": [
                         {"id": "a", "path": ["address", "locality"]},
-                        {"id": "b", "path": ["nationalities", 0]},
+                        {"id": "b", "path": ["nationalities", null]},
                         {"id": "c", "path": ["degrees", null, "type"], "values": ["MSc", 3, true]}
                     ],
                     "claim_sets": [["a", "c"], ["b"]]""",
@@ -61,7 +61,7 @@ class PresentationRequestTest {
                             id = "a",
                         ),
                         RequestedClaim(
-                            listOf(ClaimPathSegment.Key("nationalities"), ClaimPathSegment.Index(0)),
+                            listOf(ClaimPathSegment.Key("nationalities"), ClaimPathSegment.AllElements),
                             id = "b",
                         ),
                         RequestedClaim(
@@ -77,6 +77,16 @@ class PresentationRequestTest {
                 claimSets = listOf(listOf("a", "c"), listOf("b")),
             ),
         )
+    }
+
+    @Test
+    fun `an array index in an SD-JWT VC path is refused, pointing at null and values`() {
+        listOf("""["nationalities", 0]""", """["degrees", null, "years", 1]""").forEach { path ->
+            assertThatIllegalArgumentException()
+                .describedAs(path)
+                .isThrownBy { PresentationRequest(ced(""""claims": [{"path": $path}]"""), "ced") }
+                .withMessageContaining("null and constrain them with values")
+        }
     }
 
     @Test

@@ -79,7 +79,16 @@ sealed interface ClaimPathSegment {
         val name: String,
     ) : ClaimPathSegment
 
-    /** A non-negative JSON integer: the element at that index in an array. */
+    /**
+     * A non-negative JSON integer: the element at that index in an array.
+     *
+     * Not accepted in a request for an SD-JWT VC. The holder chooses what is disclosed, and
+     * the array the verifier reads has lost the elements withheld, so the position in what is
+     * disclosed is not the position in what was signed: a genuine holder disclosing only the
+     * element asked for would be refused, and any holder could bring another one to that
+     * position. Select every element with [AllElements] and name the ones asked for with
+     * [RequestedClaim.values].
+     */
     data class Index(
         val index: Int,
     ) : ClaimPathSegment {
