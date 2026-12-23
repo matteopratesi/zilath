@@ -35,7 +35,7 @@ that can silently let something through.
   makes the transactions open at that moment unknown.
 - `OpenId4VpController.requestObjectByPost` and `walletResponse` take the `HttpServletRequest`.
   This concerns only code that calls or overrides them.
-- `FederationTrustEvaluator` has a last parameter, `maxEvaluationTime`, 20 seconds by default.
+- `FederationTrustEvaluator` has a last parameter, `maxEvaluationTime`, 30 seconds by default.
   Kotlin sources compile as they did; Java sources have to pass it, and binaries do not link.
 
 ### Security — what a stranger could make the network code do
@@ -64,9 +64,10 @@ With `offlineFallback`, off by default:
   thread interrupted or an error of the JVM, the chain the credential carries was used although no
   superior had been asked. The issuer is now untrusted.
 - **A credential key the issuer rotated out no longer comes back once its host has been seen.**
-  When that host does not answer, what it last served in a chain that validated is used rather
-  than the older configuration the credential carries. The memory is the evaluator's, and starts
-  empty.
+  When that host does not answer, what it last served in a chain that validated is used, until it
+  expires, rather than the older configuration the credential carries. The memory is the
+  evaluator's, holds 64 issuers and starts empty. An issuer that changed its federation key within
+  the day has the credentials it issued before refused, while neither it nor its superior answers.
 - A warning in the log names the entities that did not answer when an issuer is trusted this way.
 
 ### Security — what the verifier now refuses
@@ -135,13 +136,15 @@ With `offlineFallback`, off by default:
 
 ### Changed
 
-- **An issuer is trusted through any of its `authority_hints`, not only the first**, and a
-  superior that does not answer or does not know it gives way to the next.
+- **An issuer is trusted through any of its `authority_hints`, not only the first**: a superior
+  that does not answer, does not know it or leads to a chain that does not validate gives way to
+  the next.
 - **With `offlineFallback` the online resolution comes first**, so a credential issued before its
   issuer changed superior is accepted.
 - **A trust evaluation starts no fetch after `maxEvaluationTime`** and makes 12 at most, or as many
-  as one walk of `maxChainLength` takes when that is more. It had no limit of its own. Issuers behind
-  several hosts that each keep it waiting to the end are refused, where they were trusted later.
+  as one walk of `maxChainLength` takes when that is more. It had no limit of its own. The default
+  leaves room for three hosts that each keep the library's fetcher waiting to the end; an issuer
+  behind more of them is refused, where it was trusted later.
 - **The anchor configuration that may close a `trust_chain` is held to its shape only**: nothing in
   it is used, and checking its signature refused chains made before the anchor changed its key.
 - **The entity configuration publishes `authorization_signed_response_alg`** (`ES256`), and
