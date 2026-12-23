@@ -45,8 +45,10 @@ that can silently let something through.
 
 - **A verification that ends after its transaction has expired is answered `Expired` even when
   the store has already removed the transaction.** `handleWalletResponse` answers so when the
-  expired entry is still there; with a shared store that removes entries at their expiry and a
-  slow status list or trust evaluator, it returned `Verified` with the claims. `awaitOutcome`
+  expired entry is still there; with a store that had already removed it (a shared store that
+  removes entries at their expiry, or the default in-memory store once the verification had
+  outlasted the expiry by its minute of retention) and a slow status list or trust evaluator,
+  it returned `Verified` with the claims. `awaitOutcome`
   never read them, and the starter's endpoint answers the wallet with a status and no claims, so
   what this reached is an application that reads the outcome from the value
   `handleWalletResponse` returns.
@@ -105,8 +107,10 @@ public declarations added are marked `@InternalZilathApi`.
   ES512, PS256, PS384 and PS512, and reject the others. The library used to take whatever
   Nimbus verifies under a trusted key. **RS256, RS384 and RS512 signatures under an RSA key
   of 2048 bits or more were accepted and are now refused**. ES256K, EdDSA and the HMAC
-  algorithms needed keys the library already skipped, and `none` never verified; they are
-  refused by name now. The rule holds for every signature the library checks: the issuer
+  algorithms needed keys the library already skipped; they are refused by name now. `none`
+  never verified and is not refused by name: an issuer JWT that declares it is `MALFORMED`,
+  and a key binding JWT that declares it is `INVALID_KEY_BINDING`, after the `TrustEvaluator`
+  has been asked. The rule holds for every signature the library checks: the issuer
   JWT and the key binding JWT of a presentation (`INVALID_ISSUER_SIGNATURE` and
   `INVALID_KEY_BINDING`, the `detail` saying that the algorithm is not accepted), the status
   list token (`UNKNOWN`, as for any token that does not verify), and every entity statement
@@ -274,15 +278,17 @@ that started it, and the README gains a guide for Spring Security, tested by the
   `naming_constraints` (excluded wins), `allowed_entity_types` (§6.2).
 - **A trust chain has the shape §4 gives it.** Every statement after the leaf is a
   subordinate statement, the leaf's superior is one of its `authority_hints`, and
-  `metadata_policy`, `metadata_policy_crit` or `constraints` in an entity configuration make
-  the chain malformed. `[leaf, leaf, statement]` used to make the leaf its own superior. No
+  `metadata_policy`, `metadata_policy_crit` or `constraints` in the leaf's configuration, or
+  in an anchor's closing a provided chain, make the chain malformed (in a superior's
+  configuration fetched online they are ignored, never applied). `[leaf, leaf, statement]`
+  used to make the leaf its own superior. No
   entity appears twice in a chain (§17.1), and the online walk skips an authority hint it
   has already visited: a leaf that vouched for an entity of its own making, which vouched
   back, dropped the metadata the anchor's statement imposes. The leaf's configuration must
   verify with a key of its own `jwks` as well as with the one its superior attests, and the
   claims reserved to one kind of statement (`authority_hints`, `trust_marks` and the like
   for entity configurations, `source_endpoint` for subordinate statements) make the other
-  kind malformed.
+  kind malformed, a superior's configuration fetched online excepted.
 - **Each statement is verified only with the key its `kid` names**, and every attested key
   needs a unique `kid`.
 - **`crit` fails the chain**, the library understanding no extension, and an operator named
@@ -358,8 +364,9 @@ that started it, and the README gains a guide for Spring Security, tested by the
   detail reaches the starter's log bounded, on one line. The time to live is capped at one
   hour.
 - **The relying party's keys serve one purpose each**, under a `kid` of their own.
-- **The entity configuration meets the production anchor's policy for verifiers**: it
-  publishes `redirect_uris` (the same-device callback, when there is one), `vp_formats` and
+- **The entity configuration does not meet the whole of the production anchor's policy for
+  verifiers** (this entry used to say that it did). It publishes `redirect_uris` (the
+  same-device callback, when there is one), `vp_formats` and
   `authorization_encrypted_response_enc` alongside their current names, and `contacts`, now
   required. One parameter the policy marks essential, `authorization_signed_response_alg`,
   is left out on purpose: it would ask wallets to sign the response inside the JWE, a form
