@@ -1,0 +1,185 @@
+/*
+ * Copyright (C) 2026 Matteo Pratesi
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published
+ * by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+package dev.zilath.verifier.mdoc
+
+import dev.zilath.verifier.core.RejectionReason
+import dev.zilath.verifier.core.TrustDecision
+import dev.zilath.verifier.mdoc.MdocFixtures.BINDING
+import dev.zilath.verifier.mdoc.MdocFixtures.DOC_TYPE
+import dev.zilath.verifier.mdoc.MdocFixtures.NONCE
+import dev.zilath.verifier.mdoc.MdocFixtures.assertRejected
+import dev.zilath.verifier.mdoc.MdocFixtures.assertVerified
+import dev.zilath.verifier.mdoc.MdocFixtures.context
+import dev.zilath.verifier.mdoc.MdocFixtures.trusting
+import dev.zilath.verifier.mdoc.MdocFixtures.verify
+import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
+import org.junit.jupiter.api.Test
+import org.multipaz.cbor.Bstr
+import org.multipaz.cbor.Cbor
+import org.multipaz.cbor.CborArray
+import org.multipaz.cbor.CborMap
+import org.multipaz.cbor.DataItem
+import org.multipaz.cbor.Simple
+import org.multipaz.cbor.Tagged
+import org.multipaz.cbor.toDataItem
+import kotlin.random.Random
+
+/** What is refused of the shape of the CBOR before any of it is decoded. */
+class CborShapeTest {
+    private val wallet = TestWallet()
+    private val response = wallet.deviceResponse(BINDING, NONCE)
+
+    private val emptyArray = CborArray(mutableListOf(), false)
+    private val compositeKeys: List<DataItem> =
+        listOf(emptyArray, CborMap(mutableMapOf(), false), Tagged(1L, 1.toDataItem()))
+
+    private fun mapWithKey(key: DataItem) = CborMap(mutableMapOf(key to 1.toDataItem()), false)
+
+    /** A response whose elements are [value] beside the one asked for. */
+    private fun withElement(value: DataItem): CborMap =
+        wallet.deviceResponse(
+            BINDING,
+            NONCE,
+            items = issuerItems(mapOf(DOC_TYPE to mapOf("age_over_18" to Simple.TRUE, "extra" to value))),
+        )
+
+    /** [levels] arrays, one inside another. */
+    private fun arrays(levels: Int): DataItem =
+        (1 until levels).fold(emptyArray as DataItem) { inner, _ -> CborArray(mutableListOf(inner), false) }
+
+    private fun assertRefusedBeforeTrust(
+        flawed: CborMap,
+        detail: String,
+    ) {
+        val trust = MdocFixtures.RecordingTrust()
+        assertRejected(verify(flawed, context(trust)), RejectionReason.MALFORMED, detail)
+        assertThat(trust.inputs).isEmpty()
+    }
+
+    @Test
+    fun `a key that is an array, a map or a tag is refused wherever the engine would decode it`() {
+        assertVerified(verify(response, context(trusting(wallet))))
+        for (key in compositeKeys) {
+            val flawed =
+                listOf(
+                    response.with("extra", mapWithKey(key)),
+                    // Under tag 24: an element of the issuer.
+                    withElement(mapWithKey(key)),
+                    // The protected headers, byte strings by their place in a COSE structure.
+                    response.withIssuerAuthItem(PROTECTED, Bstr(Cbor.encode(mapWithKey(key)))),
+                    response.withDeviceSignatureItem(PROTECTED, Bstr(Cbor.encode(mapWithKey(key)))),
+                    // The payload, where the Mobile Security Object is under tag 24 in turn.
+                    response.withIssuerAuthItem(PAYLOAD, Bstr(Cbor.encode(mapWithKey(key)))),
+                    wallet.deviceResponse(BINDING, NONCE, msoBytes = { Cbor.encode(it.with("x", mapWithKey(key))) }),
+                )
+            flawed.forEach { assertRefusedBeforeTrust(it, MdocPhrases.COMPOSITE_MAP_KEY) }
+        }
+    }
+
+    @Test
+    fun `nesting is counted through the embedded CBOR, up to the limit and not past it`() {
+        // Eight levels lead to an element: the response, documents, the document, issuerSigned,
+        // nameSpaces, the namespace, tag 24 and the item.
+        val deepest = MAX_CBOR_NESTING - ELEMENT_LEVELS
+        assertVerified(verify(withElement(arrays(deepest)), context(trusting(wallet))))
+        assertRefusedBeforeTrust(withElement(arrays(deepest + 1)), MdocPhrases.NESTED_TOO_DEEPLY)
+    }
+
+    private fun shapeOf(vararg bytes: Int) = checkCborShape(bytes.map { it.toByte() }.toByteArray())
+
+    @Test
+    fun `indefinite lengths are walked, not refused`() {
+        shapeOf(0x9f, 0xff) // [_ ]
+        shapeOf(0xbf, 0x61, 0x61, 0x9f, 0x01, 0xff, 0xff) // {_ "a": [_ 1]}
+        shapeOf(0x5f, 0x41, 0x80, 0xff) // (_ h'80')
+        shapeOf(0x7f, 0x61, 0x61, 0xff) // (_ "a")
+        for (composite in listOf(
+            intArrayOf(0xbf, 0x80, 0x01, 0xff), // {_ []: 1}
+            intArrayOf(0x9f, 0xa1, 0x80, 0x01, 0xff), // [_ {[]: 1}]
+            intArrayOf(0x5f, 0xa1, 0x80, 0x01, 0xff), // where a chunk should be, a decoder reads any item
+        )) {
+            assertThatThrownBy { shapeOf(*composite) }.isInstanceOf(MdocRejection::class.java)
+        }
+    }
+
+    @Test
+    fun `what is not CBOR is left to the decoder`() {
+        val broken =
+            listOf(
+                intArrayOf(),
+                intArrayOf(0x1c), // reserved additional information
+                intArrayOf(0x1f), // an integer of indefinite length
+                intArrayOf(0xff), // a break on its own
+                intArrayOf(0xdf), // a tag of indefinite length
+                intArrayOf(0x19, 0x01), // an argument cut short
+                intArrayOf(0x42, 0x01), // a string longer than what is left
+                intArrayOf(0x9b, 0x80, 0, 0, 0, 0, 0, 0, 0), // an array of 2^63 items
+                intArrayOf(0x9f, 0x01), // no break
+                intArrayOf(0xbf, 0x01), // a key and nothing else
+                intArrayOf(0xa1), // a map and nothing else
+            )
+        broken.forEach { shapeOf(*it) }
+    }
+
+    @Test
+    fun `truncated and random bytes raise nothing but a rejection`() {
+        val random = Random(SEED)
+        val genuine = Cbor.encode(response)
+        val inputs =
+            genuine.indices.map { genuine.copyOf(it) } +
+                List(ROUNDS) { random.nextBytes(random.nextInt(genuine.size)) } +
+                List(ROUNDS) {
+                    genuine.copyOf().also { bytes ->
+                        repeat(1 + random.nextInt(4)) { bytes[random.nextInt(bytes.size)] = random.nextBytes(1)[0] }
+                    }
+                }
+        for (input in inputs) {
+            try {
+                checkCborShape(input)
+            } catch (ignored: MdocRejection) {
+                // The one thing it may throw.
+            }
+        }
+    }
+
+    @Test
+    fun `eight certificates are read and a ninth is refused before trust is asked`() {
+        fun chainOf(size: Int) =
+            wallet.deviceResponse(
+                BINDING,
+                NONCE,
+                x5chainValue =
+                    CborArray(
+                        MutableList(size) { Bstr(wallet.issuerCertificate.encoded.toByteArray()) },
+                        false,
+                    ),
+            )
+        val trust = MdocFixtures.RecordingTrust(TrustDecision.Untrusted("asked"))
+        assertRejected(verify(chainOf(8), context(trust)), RejectionReason.UNTRUSTED_ISSUER, "asked")
+        assertThat(trust.inputs.single().certificateChain).hasSize(8)
+        assertRefusedBeforeTrust(chainOf(9), MdocPhrases.CHAIN_TOO_LONG)
+    }
+
+    private companion object {
+        const val PROTECTED = 0
+        const val PAYLOAD = 2
+        const val ELEMENT_LEVELS = 8
+        const val SEED = 20261223
+        const val ROUNDS = 2000
+    }
+}

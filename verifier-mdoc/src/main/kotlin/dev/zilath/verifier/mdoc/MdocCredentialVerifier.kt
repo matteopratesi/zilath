@@ -44,10 +44,12 @@ import java.util.Base64
  *    them the rejection is [RejectionReason.INTERNAL_ERROR], since the fault is the caller's;
  * 2. the presentation is within [VerificationContext.presentationLimits], before it is decoded;
  * 3. it is base64url, of at most `maxDeviceResponseBytes` bytes, and CBOR with no map key sent
- *    twice;
+ *    twice, none that is an array, a map or a tag, and no more than 32 arrays, maps and tags one
+ *    inside another, the embedded CBOR included;
  * 4. it is a DeviceResponse version "1.0" with status 0 and one document, whose Mobile Security
  *    Object is version "1.0" too;
- * 5. the issuer signature and the device signature use ES256, ES384 or ES512, each on the curve
+ * 5. the document carries from one to 8 certificates of its issuer, and the issuer signature and
+ *    the device signature use ES256, ES384 or ES512, each on the curve
  *    its hash goes with; a document with no device signature, or with a MAC, is refused;
  * 6. the [TrustEvaluator] trusts the issuer, by the certificates the document carries;
  * 7. the issuer signature, the digests of the elements, the validity of the document at the
@@ -100,9 +102,11 @@ class MdocCredentialVerifier internal constructor(
      *   context's limit on the text: decoding CBOR takes far more memory than the bytes it reads,
      *   since every one of them can open a map or an array of its own. The default,
      *   [DEFAULT_MAX_DEVICE_RESPONSE_BYTES], is many times a response that carries a few elements;
-     *   one that carries a portrait may need more. Raise it no further than that takes: a response
-     *   made for it costs time with the square of its size, seconds at a few hundred KiB, before
-     *   its issuer is known to be trusted.
+     *   one that carries a portrait may need more. Raise it no further than that takes: the shapes
+     *   of CBOR that cost most are refused before decoding, but a response whose COSE header labels
+     *   are chosen to collide still costs time with the square of its size, before its issuer is
+     *   known to be trusted: around a tenth of a second at the default, seconds at a few hundred
+     *   KiB.
      * @throws IllegalArgumentException if [maxDeviceResponseBytes] is not positive.
      */
     constructor(
@@ -159,6 +163,9 @@ class MdocCredentialVerifier internal constructor(
 
     private fun checkAlgorithms(document: UnverifiedDocument) {
         if (document.issuerCertificateChain.isEmpty()) reject(RejectionReason.MALFORMED, MdocPhrases.NO_ISSUER_CHAIN)
+        if (document.issuerCertificateChain.size > MAX_ISSUER_CERTIFICATES) {
+            reject(RejectionReason.MALFORMED, MdocPhrases.CHAIN_TOO_LONG)
+        }
         if (!isAcceptedAlgorithm(document.issuerAlgorithm, document.issuerKeyCurve)) {
             reject(RejectionReason.INVALID_ISSUER_SIGNATURE, MdocPhrases.ISSUER_ALGORITHM)
         }
@@ -223,6 +230,13 @@ class MdocCredentialVerifier internal constructor(
     }
 
     companion object {
+        /**
+         * The most certificates of `x5chain`: the signer and the authorities above it, which in a
+         * real chain are a few. Each is verified against the next, so their number is bounded
+         * before anyone does it.
+         */
+        private const val MAX_ISSUER_CERTIFICATES = 8
+
         /** 64 KiB: the largest DeviceResponse decoded unless the constructor says otherwise. */
         const val DEFAULT_MAX_DEVICE_RESPONSE_BYTES: Int = 64 * 1024
 

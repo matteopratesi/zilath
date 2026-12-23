@@ -196,10 +196,10 @@ class MdocCredentialVerifierTest {
     }
 
     @Test
-    fun `nesting deeper than 100 is malformed, not a stack overflow`() {
+    fun `very deep nesting is malformed, not a stack overflow`() {
         val deep = ByteArray(101) { 0x81.toByte() } + 0x00
         val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(deep)
-        assertRejected(verify(encoded), RejectionReason.MALFORMED, MdocPhrases.NOT_CBOR)
+        assertRejected(verify(encoded), RejectionReason.MALFORMED, MdocPhrases.NESTED_TOO_DEEPLY)
         // Past the default byte limit, which would refuse it before the depth guard is reached.
         val muchDeeper = ByteArray(100_000) { 0x81.toByte() } + 0x00
         assertRejected(
@@ -208,7 +208,7 @@ class MdocCredentialVerifierTest {
                 verifier = MdocCredentialVerifier(maxDeviceResponseBytes = muchDeeper.size),
             ),
             RejectionReason.MALFORMED,
-            MdocPhrases.NOT_CBOR,
+            MdocPhrases.NESTED_TOO_DEEPLY,
         )
     }
 

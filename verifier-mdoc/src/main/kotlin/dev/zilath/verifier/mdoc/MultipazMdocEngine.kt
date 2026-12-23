@@ -43,6 +43,7 @@ import org.multipaz.crypto.EcPublicKeyDoubleCoordinate
 import org.multipaz.crypto.X509Cert
 import org.multipaz.mdoc.devicesigned.DeviceAuth
 import org.multipaz.mdoc.issuersigned.IssuerSignedItem
+import org.multipaz.mdoc.mso.MobileSecurityObject
 import org.multipaz.mdoc.response.DeviceResponse
 import org.multipaz.mdoc.response.MdocDocument
 import java.math.BigInteger
@@ -53,7 +54,10 @@ import kotlin.time.toKotlinInstant
  * The [MdocEngine] of Multipaz 0.103.0, the one file of the module's main code that works with
  * Multipaz' mdoc types.
  *
- * The CBOR decoder refuses nesting deeper than 100 and bytes left over after the item. It
+ * Before anything is decoded, [checkCborShape] refuses a map key that is an array, a map or a
+ * tag, and nesting deeper than [MAX_CBOR_NESTING], the embedded CBOR included.
+ *
+ * The CBOR decoder refuses bytes left over after the item. It
  * builds arrays and maps one item at a time, so a length the input declares allocates
  * nothing before the items are there. Of a map key that comes twice it keeps the last value,
  * a kind of decoder RFC 8949 §5.6 says suits only data that cannot be attacked: so the decoded
@@ -86,6 +90,7 @@ import kotlin.time.toKotlinInstant
  */
 internal class MultipazMdocEngine : MdocEngine {
     override fun read(deviceResponse: ByteArray): UnverifiedDocument {
+        checkCborShape(deviceResponse)
         val root =
             try {
                 Cbor.decode(deviceResponse)
@@ -107,7 +112,7 @@ internal class MultipazMdocEngine : MdocEngine {
             issuerCertificateChain = chain.map { it.encoded.toByteArray() },
             issuerKeyCurve = chain.firstOrNull()?.let(::curveOf),
             issuerAlgorithm = algorithmOf(document.issuerAuth),
-            deviceAuthentication = deviceAuthenticationOf(documentItem, document),
+            deviceAuthentication = deviceAuthenticationOf(documentItem, document, mso),
         )
     }
 
@@ -231,11 +236,13 @@ internal class MultipazMdocEngine : MdocEngine {
     /**
      * Read from [documentItem] as well as from the parsed [document]: Multipaz takes the
      * `deviceSignature` of a `deviceAuth` that carries a `deviceMac` too, and such a `deviceAuth`
-     * is refused here as a MAC.
+     * is refused here as a MAC. The device key is read from [mso], already decoded: asking
+     * [document] for it would decode the Mobile Security Object a second time.
      */
     private fun deviceAuthenticationOf(
         documentItem: DataItem,
         document: MdocDocument,
+        mso: CborMap,
     ): DeviceAuthentication {
         val deviceAuth = documentItem.getOrNull("deviceSigned")?.getOrNull("deviceAuth")
         if (deviceAuth != null && deviceAuth.hasKey("deviceMac")) return DeviceAuthentication.Mac
@@ -245,7 +252,8 @@ internal class MultipazMdocEngine : MdocEngine {
             is DeviceAuth.Signature ->
                 DeviceAuthentication.Signature(
                     algorithm = algorithmOf(auth.signature),
-                    deviceKeyCurve = (document.mso.deviceKey as? EcPublicKey)?.curve?.let(CURVES::get),
+                    deviceKeyCurve =
+                        (MobileSecurityObject.fromDataItem(mso).deviceKey as? EcPublicKey)?.curve?.let(CURVES::get),
                 )
         }
     }
