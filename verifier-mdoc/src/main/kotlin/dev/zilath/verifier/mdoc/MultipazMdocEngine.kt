@@ -56,7 +56,7 @@ import kotlin.time.toKotlinInstant
  *
  * Before anything is decoded, [checkCborShape] refuses a map key that is an array, a map or a
  * tag, nesting deeper than [MAX_CBOR_NESTING], the embedded CBOR included, and a COSE header
- * with more than [MAX_COSE_HEADER_LABELS] labels.
+ * or key with more than [MAX_COSE_LABELS] labels.
  *
  * The CBOR decoder refuses bytes left over after the item. It
  * builds arrays and maps one item at a time, so a length the input declares allocates

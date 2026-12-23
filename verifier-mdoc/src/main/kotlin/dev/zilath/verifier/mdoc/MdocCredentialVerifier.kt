@@ -47,7 +47,7 @@ import java.util.Base64
  * 3. it is base64url, of at most `maxDeviceResponseBytes` bytes, and CBOR with every integer and
  *    length in its shortest form, no map key sent twice, none that is an array, a map or a tag, no
  *    more than 32 arrays, maps and tags one inside another, the embedded CBOR included, nor a COSE
- *    header of more than 32 labels;
+ *    header or key of more than 32 labels;
  * 4. it is a DeviceResponse version "1.0" with status 0 and one document, whose Mobile Security
  *    Object is version "1.0" too;
  * 5. the document carries from one to 8 certificates of its issuer, and the issuer signature and
@@ -95,8 +95,9 @@ import java.util.Base64
  * evaluator trusts its issuer, and no choice of anchor changes that. What concerns the
  * certificates above the signer's is avoided by an issuer that sends the signer's alone.
  *
- * Nor is a Mobile Security Object whose `keyAuthorizations` is present and empty: it is rejected
- * with [RejectionReason.MALFORMED].
+ * Nor is a Mobile Security Object whose `keyAuthorizations` is present and empty, or holds an empty
+ * `nameSpaces`, `dataElements` or list of elements: it is rejected with
+ * [RejectionReason.MALFORMED].
  *
  * Every rejection's `detail` is one of the fixed `MdocPhrases`, except the reason the evaluator
  * gives for not trusting an issuer, which is cut and made printable. An exception about the

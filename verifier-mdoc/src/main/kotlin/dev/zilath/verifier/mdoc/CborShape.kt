@@ -27,18 +27,19 @@ import dev.zilath.verifier.core.RejectionReason
 internal const val MAX_CBOR_NESTING = 32
 
 /**
- * The most labels of a COSE header, protected or unprotected. A header of ISO/IEC 18013-5 has
- * two or three, and the library keeps them in a hash map whose cost, for labels chosen to
- * collide, grows with the square of their number. No other map is bounded: a Mobile Security
- * Object holds a digest under an integer for every element.
+ * The most labels of a COSE header, protected or unprotected, and of the device key, a COSE_Key.
+ * A header of ISO/IEC 18013-5 has two or three and an EC key four to six, and the library keeps
+ * them in a hash map whose cost, for labels chosen to collide, grows with the square of their
+ * number. No other map is bounded: a Mobile Security Object holds a digest under an integer for
+ * every element.
  */
-internal const val MAX_COSE_HEADER_LABELS = 32
+internal const val MAX_COSE_LABELS = 32
 
 /**
  * Refuses, before anything is decoded, the shapes of CBOR that cost a decoder far more than
  * their size: a map key that is an array, a map or a tag, which is hashed through all it holds;
  * nesting deeper than [MAX_CBOR_NESTING], whose every level is copied again when the item is
- * encoded; and a COSE header with more than [MAX_COSE_HEADER_LABELS] labels. No key of
+ * encoded; and a COSE header or key with more than [MAX_COSE_LABELS] labels. No key of
  * ISO/IEC 18013-5 or of COSE is an array, a map or a tag.
  *
  * It looks where the engine will decode: the bytes given, and the byte strings that carry
@@ -69,8 +70,8 @@ private enum class Role {
     /** A byte string here holds a COSE header. */
     PROTECTED_BYTES,
 
-    /** A map here is a COSE header. */
-    HEADER,
+    /** A map here is a COSE header or a COSE_Key. */
+    LABELLED,
 }
 
 /** The initial byte of an item and its argument; [next] is where what follows them starts. */
@@ -106,8 +107,8 @@ private class CborShape(
                 ) { position, index, inner -> element(position, end, inner, role, index) }
             MAP ->
                 container(head, end, depth) { position, index, inner ->
-                    if (role == Role.HEADER && index == MAX_COSE_HEADER_LABELS.toLong()) {
-                        reject(RejectionReason.MALFORMED, MdocPhrases.TOO_MANY_HEADER_LABELS)
+                    if (role == Role.LABELLED && index == MAX_COSE_LABELS.toLong()) {
+                        reject(RejectionReason.MALFORMED, MdocPhrases.TOO_MANY_LABELS)
                     }
                     entry(position, end, inner)
                 }
@@ -163,7 +164,7 @@ private class CborShape(
                 // What the byte string holds is one item; whatever it is, the walk goes on after it.
                 if (head.major == BYTES) {
                     if (role == Role.EMBEDDED) item(head.next, after, depth, Role.PLAIN)
-                    if (role == Role.PROTECTED_BYTES) item(head.next, after, depth, Role.HEADER)
+                    if (role == Role.PROTECTED_BYTES) item(head.next, after, depth, Role.LABELLED)
                 }
                 after
             }
@@ -215,7 +216,7 @@ private class CborShape(
             when {
                 role != Role.COSE -> Role.PLAIN
                 index == PROTECTED_HEADER -> Role.PROTECTED_BYTES
-                index == UNPROTECTED_HEADER -> Role.HEADER
+                index == UNPROTECTED_HEADER -> Role.LABELLED
                 index == PAYLOAD -> Role.EMBEDDED
                 else -> Role.PLAIN
             }
@@ -230,19 +231,21 @@ private class CborShape(
         val key = headAt(position, end)
         if (key != null && key.major in ARRAY..TAG) reject(RejectionReason.MALFORMED, MdocPhrases.COMPOSITE_MAP_KEY)
         val value = key?.let { item(position, end, depth, Role.PLAIN) }
-        return value?.let { item(it, end, depth, if (namesCose(key, it)) Role.COSE else Role.PLAIN) }
+        return value?.let { item(it, end, depth, roleUnder(key, it)) }
     }
 
-    /** Whether [key], whose item ends at [after], is the name of a member holding a COSE structure. */
-    private fun namesCose(
+    /** What the member under [key], whose item ends at [after], holds, by its name. */
+    private fun roleUnder(
         key: Head,
         after: Int,
-    ): Boolean =
-        key.major == TEXT &&
-            !key.indefinite &&
-            COSE_MEMBERS.any { name ->
-                name.size == after - key.next && name.indices.all { name[it] == bytes[key.next + it] }
-            }
+    ): Role =
+        COSE_MEMBERS.entries
+            .firstOrNull { (name, _) ->
+                key.major == TEXT &&
+                    !key.indefinite &&
+                    name.size == after - key.next &&
+                    name.indices.all { name[it] == bytes[key.next + it] }
+            }?.value ?: Role.PLAIN
 
     private fun deeper(depth: Int): Int {
         if (depth >= MAX_CBOR_NESTING) reject(RejectionReason.MALFORMED, MdocPhrases.NESTED_TOO_DEEPLY)
@@ -272,6 +275,12 @@ private class CborShape(
         const val UNPROTECTED_HEADER = 1L
         const val PAYLOAD = 2L
 
-        val COSE_MEMBERS = listOf("issuerAuth", "deviceSignature", "deviceMac").map { it.toByteArray() }
+        val COSE_MEMBERS =
+            mapOf(
+                "issuerAuth".toByteArray() to Role.COSE,
+                "deviceSignature".toByteArray() to Role.COSE,
+                "deviceMac".toByteArray() to Role.COSE,
+                "deviceKey".toByteArray() to Role.LABELLED,
+            )
     }
 }

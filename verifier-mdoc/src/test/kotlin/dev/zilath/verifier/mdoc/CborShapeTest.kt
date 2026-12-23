@@ -175,20 +175,35 @@ class CborShapeTest {
     @Test
     fun `a COSE header may have 32 labels and no more, protected or unprotected`() {
         // The wallet writes one of each: the algorithm, signed, and the certificate chain, not.
-        val most = labels(MAX_COSE_HEADER_LABELS - 1)
+        val most = labels(MAX_COSE_LABELS - 1)
         val accepted =
             wallet.deviceResponse(BINDING, NONCE, issuerProtectedHeaders = most, issuerUnprotectedHeaders = most)
         assertVerified(verify(accepted, context(trusting(wallet))))
-        val oneMore = labels(MAX_COSE_HEADER_LABELS)
-        val tooMany = Bstr(Cbor.encode(headerOf(MAX_COSE_HEADER_LABELS + 1)))
+        val oneMore = labels(MAX_COSE_LABELS)
+        val tooMany = Bstr(Cbor.encode(headerOf(MAX_COSE_LABELS + 1)))
         val flawed =
             listOf(
                 wallet.deviceResponse(BINDING, NONCE, issuerProtectedHeaders = oneMore),
                 wallet.deviceResponse(BINDING, NONCE, issuerUnprotectedHeaders = oneMore),
                 response.withDeviceSignatureItem(PROTECTED, tooMany),
-                response.withDeviceSignatureItem(UNPROTECTED, headerOf(MAX_COSE_HEADER_LABELS + 1)),
+                response.withDeviceSignatureItem(UNPROTECTED, headerOf(MAX_COSE_LABELS + 1)),
             )
-        flawed.forEach { assertRefusedBeforeTrust(it, MdocPhrases.TOO_MANY_HEADER_LABELS) }
+        flawed.forEach { assertRefusedBeforeTrust(it, MdocPhrases.TOO_MANY_LABELS) }
+    }
+
+    @Test
+    fun `the device key may have 32 labels and no more`() {
+        // Where the Mobile Security Object has it, inside the payload of the issuer signature.
+        fun checkKeyOf(labels: Int) {
+            val keyInfo = CborMap(mutableMapOf("deviceKey".toDataItem() to headerOf(labels)), false)
+            val payload = Bstr(Cbor.encode(CborMap(mutableMapOf("deviceKeyInfo".toDataItem() to keyInfo), false)))
+            val sign1 = CborArray(mutableListOf(Bstr(ByteArray(0)), headerOf(0), payload, Bstr(ByteArray(0))), false)
+            checkCborShape(Cbor.encode(CborMap(mutableMapOf("issuerAuth".toDataItem() to sign1), false)))
+        }
+        checkKeyOf(MAX_COSE_LABELS)
+        assertThatThrownBy { checkKeyOf(MAX_COSE_LABELS + 1) }
+            .isInstanceOf(MdocRejection::class.java)
+            .hasMessageContaining(MdocPhrases.TOO_MANY_LABELS)
     }
 
     @Test
