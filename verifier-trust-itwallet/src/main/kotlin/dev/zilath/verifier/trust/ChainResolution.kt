@@ -16,6 +16,8 @@
  */
 package dev.zilath.verifier.trust
 
+import java.time.Instant
+
 /*
  * Resolution: which documents make up an issuer's chain, from the federation or, where it
  * does not answer, from what the evaluator already has. [validateChain] decides on the result.
@@ -137,6 +139,9 @@ private class Climb(
  * superiors are asked from the anchor down and the leaf last: time is limited, and the leaf's
  * silence must not use up theirs.
  *
+ * The leaf's configuration, when its host does not answer, is what [standInFor] says of
+ * [remembered] and the carried one.
+ *
  * The path is the provided one: a fresh leaf configuration that no longer names the
  * superior the chain goes through makes the chain untrusted rather than sending the walk
  * where the leaf now points, which, again, the leaf would choose.
@@ -145,6 +150,7 @@ internal fun refreshAlongProvidedPath(
     documents: FederationDocuments,
     provided: ProvidedChain,
     rules: ChainRules,
+    remembered: EntityStatement?,
 ): ResolvedChain {
     val fromTheAnchorDown =
         provided.subordinates.reversed().map { carried ->
@@ -154,7 +160,7 @@ internal fun refreshAlongProvidedPath(
         }
     val fetchedLeaf = unlessSilent { documents.configurationOf(provided.leaf.subject) }
     return ResolvedChain(
-        leaf = fetchedLeaf ?: provided.leaf,
+        leaf = fetchedLeaf ?: standInFor(provided, remembered, rules.clock.instant()),
         isLeafFetched = fetchedLeaf != null,
         links = fromTheAnchorDown.reversed(),
     )
@@ -178,6 +184,37 @@ private fun FederationDocuments.linkFrom(
         superiorConfiguration.federationFetchEndpoint
             ?: trustFail("a superior exposes no federation_fetch_endpoint")
     return Link(statementAbout(subject, endpoint), endpoint)
+}
+
+/**
+ * The configuration that stands in for that of a leaf whose own host does not answer: the
+ * [remembered] one, which that host served and a valid chain contained, before the one the
+ * credential carries. The carried one may be from before the issuer rotated a compromised
+ * credential key out, or the work of another member the anchor also vouches for.
+ *
+ * It wins when it is the later of the two and the remembered one speaks for it: a federation
+ * key listed there signs it, or the chain it comes in goes through a superior listed there. So an
+ * issuer that rotated its keys since is still trusted, whichever of the two it changed. With
+ * nothing remembered, or something expired, the carried one is all there is.
+ */
+internal fun standInFor(
+    provided: ProvidedChain,
+    remembered: EntityStatement?,
+    now: Instant,
+): EntityStatement =
+    when {
+        remembered == null || isExpired(remembered, now) -> provided.leaf
+        provided.leaf.issuedAt > remembered.issuedAt && speaksFor(remembered, provided) -> provided.leaf
+        else -> remembered
+    }
+
+private fun speaksFor(
+    remembered: EntityStatement,
+    provided: ProvidedChain,
+): Boolean {
+    val carried = provided.leaf.jwt
+    return provided.superiors.first() in remembered.authorityHints ||
+        verifiesWithAny(carried, remembered.federationJwks.filter { it.keyID == carried.header.keyID })
 }
 
 /** As many as one evaluation could fetch the configuration of. */

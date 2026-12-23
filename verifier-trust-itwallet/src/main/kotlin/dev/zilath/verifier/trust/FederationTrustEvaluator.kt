@@ -64,6 +64,16 @@ import java.time.Duration
  * [dev.zilath.verifier.core.UnusableUrlException]) and for an interrupted thread, whose interrupt
  * flag stays set.
  *
+ * With `offlineFallback` the evaluator also remembers the configuration each issuer's own host
+ * last served in a chain that validated, and when that host does not answer uses it rather than
+ * the one the credential carries, which may still list a credential key the issuer has since
+ * rotated out. The carried one is used when it is later and the remembered one vouches for it, by
+ * a federation key or by a superior it lists, and when nothing is remembered or what was has
+ * expired. This memory is the instance's, bounded, and starts empty: keep one evaluator for as
+ * long as the application runs. Until an issuer's host has answered it once, a key that issuer
+ * rotated out is trusted, while its host does not answer, up to the `exp` of the configuration
+ * the credential carries — which has no cap, and is a year away for the production issuer's.
+ *
  * Every subordinate statement must be valid for at most `maxStatementLifetime`, 24 hours by
  * default: IT-Wallet 1.4.6 §6.11.1 wants a revocation propagated within 24 hours, so a
  * trust chain must not be valid for longer than that, and a chain expires with its
@@ -98,8 +108,8 @@ class FederationTrustEvaluator internal constructor(
      *   working through an outage: an entity that cannot be reached is then answered for by
      *   its document in the chain the credential carries. For a superior, the cost is not seeing
      *   its revocations until it is reachable again; for the issuer itself, whose own
-     *   configuration is taken from the header too, a credential key it has rotated out counts
-     *   again meanwhile, up to the `exp` of that configuration.
+     *   configuration is taken from the header too, a credential key it has rotated out may
+     *   count again meanwhile, as the class documentation says.
      * @param maxStatementLifetime the longest a subordinate statement may be valid for.
      * @param maxEvaluationTime how long one evaluation may go on starting fetches: it ends at
      *   most one fetch later. Twenty seconds by default, twice what [HttpFederationFetcher]
@@ -123,6 +133,8 @@ class FederationTrustEvaluator internal constructor(
         System::nanoTime,
     )
 
+    private val leaves = LeafMemory()
+
     init {
         require(rules.maxStatementLifetime > Duration.ZERO) { "the maximum statement lifetime must be positive" }
         require(rules.maxEvaluationTime > Duration.ZERO) { "the maximum evaluation time must be positive" }
@@ -137,7 +149,7 @@ class FederationTrustEvaluator internal constructor(
             val issuer = issuerChain.issuer ?: trustFail("credential has no iss claim")
             val provided = issuerChain.trustChain.ifEmpty { null }?.let { providedChainOf(it, issuer, rules) }
             val chain = resolve(issuer, provided)
-            validateChain(chain.statements.map { it.serialized }, issuer, rules)
+            validateChain(chain.statements.map { it.serialized }, issuer, rules).also { learnFrom(chain) }
         }.getOrElse { failure ->
             when (failure) {
                 is TrustFailure -> TrustDecision.Untrusted(failure.message)
@@ -156,8 +168,16 @@ class FederationTrustEvaluator internal constructor(
             .getOrElse { failure ->
                 // Every other failure is the federation's answer, or this side's own.
                 if (failure !is FederationUnreachable || !offlineFallback || provided == null) throw failure
-                refreshAlongProvidedPath(documents, provided, rules)
+                refreshAlongProvidedPath(documents, provided, rules, leaves.configurationOf(issuer))
             }
+    }
+
+    /**
+     * What a [chain] that has validated is good for beyond this decision. Not before: until then
+     * its documents are whatever the sender of a credential chose.
+     */
+    private fun learnFrom(chain: ResolvedChain) {
+        if (offlineFallback && chain.isLeafFetched) leaves.remember(chain.leaf)
     }
 }
 

@@ -145,10 +145,16 @@ private fun checkValidityWindow(
     if (now.plus(CLOCK_SKEW).isBefore(statement.issuedAt)) {
         trustFail("an entity statement is not yet valid")
     }
-    if (!now.minus(CLOCK_SKEW).isBefore(statement.expiresAt)) {
+    if (isExpired(statement, now)) {
         trustFail("an entity statement is expired")
     }
 }
+
+/** Whether [statement] is past its `exp`, with the same minute of tolerance. */
+internal fun isExpired(
+    statement: EntityStatement,
+    now: Instant,
+): Boolean = !now.minus(CLOCK_SKEW).isBefore(statement.expiresAt)
 
 /**
  * IT-Wallet 1.4.6 §6.11.1: a revocation must propagate within 24 hours, so a trust chain
