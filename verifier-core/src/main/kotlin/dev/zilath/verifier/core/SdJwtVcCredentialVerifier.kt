@@ -80,9 +80,11 @@ private fun checkSignatureAlgorithms(
  * ([checkSignatureAlgorithms]) and are read before the [TrustEvaluator] can cost a fetch; the
  * issuer trusted by the [TrustEvaluator]; issuer signature, disclosure integrity, and the
  * key binding's signature with the `cnf` key and its `sd_hash` (these three in the EUDI
- * library); disclosure names and the envelope claims kept in plaintext; the issuer's
- * authorisation for the type and the type requested; temporal validity against the injected
- * clock; the key binding's `typ`, audience, nonce and freshness; the claims the request asked
+ * library); disclosure names, and no top-level envelope claim behind a disclosure; the
+ * issuer's authorisation for the type and the type requested; temporal validity against the
+ * injected clock; the key binding's `typ`, audience, nonce and freshness; the depth of the
+ * credential as it will be recreated, the disclosures applied, and every envelope claim kept
+ * in plaintext at any depth; the claims the request asked
  * for ([VerificationContext.requestedClaims]); revocation via [StatusChecker]. What a
  * verified presentation hands over is an allowlist: see [VerificationResult.Verified].
  *
@@ -118,14 +120,19 @@ class SdJwtVcCredentialVerifier : CredentialVerifier {
         val issuerKeys = trusted.issuerKeys
         val verified = verifyWithEudiLibrary(compact, issuerKeys)
         checkDisclosureNames(verified.sdJwt.disclosures)
-        val recreated = recreateClaimsOf(verified.sdJwt)
-        checkEnvelopeIsPlaintext(recreated)
+        val signed = signedClaimsOf(verified.sdJwt)
+        checkEnvelopeNotDisclosed(signed)
+        // Everything the signed payload and the key binding can refuse, before the claims are
+        // recreated: that is the costly step, and it is not spent on a presentation refused anyway.
         val issuerClaims = verified.sdJwt.jwt.jwtClaimsSet
         checkIssuerAuthorisedForType(issuerClaims, trusted)
         checkCredentialType(issuerClaims, ctx)
         checkTemporalValidity(verified.sdJwt.jwt, ctx)
         checkTypIfPresent(verified.keyBindingJwt.header, KEY_BINDING_TYPS, RejectionReason.INVALID_KEY_BINDING)
         checkKeyBinding(verified.keyBindingJwt, ctx)
+        checkRecreatedDepth(signed)
+        val recreated = recreateClaimsOf(verified.sdJwt, signed)
+        checkEnvelopeIsPlaintext(recreated)
         // Before the status check: a presentation that does not answer the request is
         // refused without a fetch on its behalf.
         val claims = outcomeClaims(recreated, ctx.requestedClaims)
