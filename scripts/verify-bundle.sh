@@ -18,7 +18,7 @@ BUNDLE="${2:-build/central/zilath-central-bundle.zip}"
 # (gradle/publishing.gradle.kts), including one that is built and checked but not yet meant
 # for release; listing the released ones here, separately, is what makes shipping a module a
 # decision of its own rather than a side effect of adding it to the build.
-EXPECTED_MODULES="verifier-core verifier-openid4vp verifier-trust-itwallet verifier-spring-boot-starter"
+EXPECTED_MODULES="verifier-core verifier-openid4vp verifier-mdoc verifier-trust-itwallet verifier-spring-boot-starter"
 
 if [ -z "$VERSION" ]; then
     echo "usage: $0 <version> [bundle.zip]" >&2
