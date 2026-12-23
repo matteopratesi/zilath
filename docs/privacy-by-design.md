@@ -21,22 +21,23 @@ does, so that you can make them.
 
 ## 2. What flows through a verification
 
-A single verification, end to end:
+A single verification of an SD-JWT VC, end to end. An age verification differs: its request
+travels unsigned in the link, what comes back is an mdoc, and no revocation status is checked.
 
 | Step | What is handled | Where it goes |
 |---|---|---|
 | Request | A DCQL query naming the credential type and the claim paths you ask for | Signed into the request object (JAR) the wallet fetches |
 | Response | The wallet's response, carrying the SD-JWT VC presentation and its key-binding JWT. **Encrypted only on profiles that require it** — see below | Decrypted or parsed in memory; never written |
 | Verification | Issuer signature, trust chain, key binding (`nonce`, `aud`, `sd_hash`), disclosure digests, validity window, the claims the request asked for, revocation status | Nothing written anywhere |
-| Result | `Verified(claims)` — the requested claims that are present (for a query without `claims`, the claims the holder disclosed) plus `iss` and `vct`; the rest of the SD-JWT VC envelope (`cnf`, `status`, `sub`, `aud`, `exp`, `nbf`, `iat`, `jti`, `_sd_alg`) never, see §4 — or `Rejected(reason)` | Returned to your application; recorded on the transaction |
+| Result | `Verified(claims)` — the requested claims that are present (with `claim_sets`, those of the first combination satisfied; for a query without `claims`, the claims the holder disclosed) plus `iss` and `vct`; the rest of the SD-JWT VC envelope (`cnf`, `status`, `sub`, `aud`, `exp`, `nbf`, `iat`, `jti`, `_sd_alg`) never, see §4 — or `Rejected(reason)` | Returned to your application; recorded on the transaction |
 
-**Whether the response is encrypted depends on the profile you select.** `ItWalletProfile`,
-the default, mandates `direct_post.jwt`: the response is a JWE (ECDH-ES + A256GCM) and is
-unreadable to anything between wallet and verifier. `ArfBaselineProfile` uses plain
-`direct_post`, so on that profile the presentation is protected by TLS alone, exactly like
-any other form post. If you switch profiles, this is the property you are switching.
-`AgeVerificationFlow` has no choice to offer: the EU Age Verification Profile posts the
-response in plain, under TLS alone.
+**Whether the response is encrypted depends on the profile you select.** `ItWalletProfile`, the
+default, mandates `direct_post.jwt`: the response is a JWE (ECDH-ES with A256GCM or A128GCM) and
+is unreadable to anything between wallet and verifier. `ArfBaselineProfile` uses plain
+`direct_post`, so on that profile the presentation is protected by TLS alone, exactly like any
+other form post. If you switch profiles, this is the property you are switching.
+`AgeVerificationFlow` has no choice to offer: the EU Age Verification Profile posts the response
+in plain, under TLS alone.
 
 The credential itself — the issuer-signed JWT, the disclosures, the key-binding JWT — is
 never written down. It exists as a local variable for the duration of one call and is
@@ -89,14 +90,20 @@ transaction. So is whatever your own `CredentialVerifier`, if you replace the li
 puts in its rejections. Keep personal data out of both. A custom `StatusChecker` cannot do
 this — it returns an enum, and the `detail` for a status failure is written here.
 
+For an error the wallet reports, what persists is its code and up to 256 characters of its
+`error_description`: text written by whoever posted the response.
+
 So: the presentation is not retained, the claims and the diagnostic text briefly are. No
 read returns them after the transaction's `expiresAt` (creation plus
 `transactionTimeToLive` of `RelyingPartyConfiguration` or `AgeVerificationConfiguration`, five
 minutes by default, one hour at most), on any store: past it a verified outcome reads
-`Expired`, a rejection keeps its reason without its detail. The default
+`Expired`, and a rejection keeps its reason without its detail, a wallet error its code without
+its description (a same-device one whose browser never came back reads `Expired`). The default
 `InMemoryTransactionStore` holds them in the process heap and redacts the entry within 30
-seconds of expiry, even in an idle process, then removes it a minute later. They are never
-written to disk by this library.
+seconds of expiry, even in an idle process, then removes it a minute later. The claims are never
+written to disk by this library. The diagnostic text does leave the transaction: the Spring
+starter logs the reason and the `detail` of every rejection, and the code of every wallet error,
+and there it lives as long as your logs do.
 
 **If you plug in a shared store** — Redis, a database, anything that outlives the
 process — you are putting those claims on that infrastructure, and it becomes part of your
@@ -122,19 +129,19 @@ retention rules in §6, because a receipt linked to a person is still personal d
 
 - **The nonce is single-use.** A replayed response is rejected as `REPLAY`, and nothing in
   the protocol carries across transactions.
-- **The outcome is an allowlist, and carries no stable identifier from the SD-JWT
-  envelope.** What `Verified` hands over is built up from what was asked for, not cut down
-  from what arrived: the requested claims that are present (for a query without `claims`,
-  the claims the holder disclosed), plus `iss` and `vct`. An issuer's plaintext claim nobody
-  asked for does not reach you, nor does a wallet's surplus disclosure. On top of that the
-  envelope is removed whatever was asked: `cnf`, `status`, `sub`, `aud`, `exp`, `nbf`,
-  `iat`, `jti`, `_sd_alg`. Two of those would survive every presentation — `cnf.jwk`, the
-  holder's public key, and `status.status_list.idx`, the credential's slot in its issuer's
-  revocation list — and the dates, with `iss` and `vct`, single out one credential almost
-  as surely. They exist for verification; the library is done with them by the time it
-  answers, and passing them on would hand whoever is downstream a way to link two
-  checkouts, at different venues and months apart, to one person. Note the scope: a claim
-  path YOU request can of course be an identifier — a document number is one — and the
+- **The outcome is an allowlist, and carries no stable identifier from the SD-JWT envelope.**
+  What `Verified` hands over is built up from what was asked for, not cut down from what
+  arrived: the requested claims that are present (with `claim_sets`, those of the first
+  combination satisfied; for a query without `claims`, the claims the holder disclosed), plus
+  `iss` and `vct`. An issuer's plaintext claim nobody asked for does not reach you, nor does a
+  wallet's surplus disclosure. On top of that the envelope is removed whatever was asked: `cnf`,
+  `status`, `sub`, `aud`, `exp`, `nbf`, `iat`, `jti`, `_sd_alg`. Two of those would survive
+  every presentation — `cnf.jwk`, the holder's public key, and `status.status_list.idx`, the
+  credential's slot in its issuer's revocation list — and the dates, with `iss` and `vct`,
+  single out one credential almost as surely. They exist for verification; the library is done
+  with them by the time it answers, and passing them on would hand whoever is downstream a way
+  to link two checkouts, at different venues and months apart, to one person. Note the scope: a
+  claim path YOU request can of course be an identifier — a document number is one — and the
   library will faithfully return what the wallet discloses for it.
 - **Only the checkout, or the browser that came back, reads an outcome.** The transaction id
   is public — it is in the QR code — so it reads nothing: `awaitOutcome` takes a poll token
@@ -154,13 +161,14 @@ retention rules in §6, because a receipt linked to a person is still personal d
   the wallet with the HTTP status IT-Wallet 1.4.7 §12.2.1.6.1 tabulates and one fixed
   description per status, and keeps the reason code and `detail` in the log, bounded to
   one line.
-- **On the IT-Wallet profile, responses are encrypted and not merely signed.**
-  `direct_post.jwt` with ECDH-ES and A256GCM: the presentation is unreadable to anything
-  between wallet and verifier. Each transaction publishes an encryption key of its own,
-  whose private half leaves the store when the response arrives, so a response captured
-  today cannot be read with a key stolen later. This is a property of that profile, not of
-  the library — `ArfBaselineProfile` and `AgeVerificationFlow` have the response posted in the
-  clear over TLS.
+- **On the IT-Wallet profile, responses are encrypted and not merely signed.** `direct_post.jwt`
+  with ECDH-ES and A256GCM or A128GCM: the presentation is unreadable to anything between wallet
+  and verifier. Each transaction publishes an encryption key of its own, whose private half
+  leaves the store when the response arrives, so a response captured today cannot be read with a
+  key stolen later. The exception is the optional static `responseEncryptionKey`, for wallets
+  that take the key from the federation: whoever steals it can read every response encrypted to
+  it. Encryption is a property of that profile, not of the library — `ArfBaselineProfile` and
+  `AgeVerificationFlow` have the response posted in the clear over TLS.
 
 ## 5. Known limits
 
@@ -187,8 +195,8 @@ An honest list is more useful than a short one.
    refuses those: the answer is `UNKNOWN`, and `UNKNOWN` is a rejection. **If your
    population's credentials delegate their status lists to a third party, every one of
    those verifications fails** — a denied entitlement, not a warning. Check this against a
-   real credential before deploying, and tell us if you hit it: the fix is configuration,
-   not code.
+   real credential before deploying, and tell us if you hit it: there is no setting for it
+   today, and only a `StatusChecker` of your own can accept such a list.
 6. **A status list older than a day stops counting as an answer.** The draft only
    *recommends* `exp`, so a compliant token can carry none and would never go stale —
    a captured "nobody is revoked" list could then be replayed indefinitely. The freshness

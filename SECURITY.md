@@ -41,8 +41,7 @@ back.
 ## Scope
 
 The library modules are in scope: `verifier-core`, `verifier-openid4vp`,
-`verifier-trust-itwallet`, `verifier-spring-boot-starter`, and `verifier-mdoc`, which is not
-in a release yet.
+`verifier-trust-itwallet`, `verifier-spring-boot-starter` and `verifier-mdoc`.
 
 `demo-checkout` is a demonstration application, **not** production software, and is
 explicitly out of scope. Findings there are still welcome as ordinary issues. What it does
@@ -55,17 +54,20 @@ and does not do, so that nobody copies it for more than it is:
   same-device callback `/demo/cb` answer for it only the browser holding it, as the example
   implementation of IT-Wallet 1.4.7 §12.2.1.7 does. Every transaction id the pages
   interpolate is HTML-escaped, and a path variable outside the transaction id alphabet is
-  answered 404 before the flow is asked.
+  refused before the flow is asked: 404, or 401 from `/demo/cb` and the status `unknown` from
+  `/demo/status`.
 - The conformance endpoints are separate. A transaction started through
   `/conformance/start` is not registered with the demo pages; after its same-device return
   the callback hands the returning user-agent the token that reads the outcome.
-- The receipt is signed from the ticket page, once the demo's entitlement rule has been
-  applied to the disclosed claims, and records that verdict.
+- The receipt is signed when the ticket or the receipt page is first opened after the
+  transaction has ended, and records the demo's verdict. Only the simulated disability card has
+  an entitlement rule: with the default PID every verified credential is entitled.
 - Revocation is checked as in a deployment: the starter's `OAuthStatusListChecker`, on a
-  `StatusListFetcher` that reaches the same destinations as the federation fetcher. Under
-  `ZILATH_INSECURE_TLS` that is loopback addresses only, by any name that resolves to them
-  alone: the conformance tool's `credential-issuer.wct.example.org` does, once the hosts
-  entry its README asks for is in place.
+  `StatusListFetcher` that reaches the same addresses as the federation fetcher. Under
+  `ZILATH_INSECURE_TLS` that is loopback only: the federation fetcher also insists on a loopback
+  name, the status list one takes any name that resolves to loopback alone, as the conformance
+  tool's `credential-issuer.wct.example.org` does, once the hosts entry its README asks for is
+  in place.
 - Trust on first use of the anchor's keys (`ZILATH_TRUST_ANCHOR_TOFU`) and disabled TLS
   checks (`ZILATH_INSECURE_TLS`) exist for the conformance tool's local, ephemeral anchor,
   and for nothing else.
@@ -186,13 +188,15 @@ verified from one end to the other against the production federation documents a
 **Age verification has met one wallet, in its test environment.** The response the tests replay
 was made by the app "AltID StableTest", build 1.3.0, on 2026-12-18, and
 `verifier-mdoc/src/test/kotlin/dev/zilath/verifier/mdoc/AgeVerificationFlowEndToEndTest.kt`
-passes it through the flow and the verifier. That does not show:
+passes it through the flow and the verifier. That response answered a request of the same shape
+made by a trial server. On 2026-12-23 the same app answered two links that `AgeVerificationFlow`
+wrote, one under `av://` and one under the app's own link, and both answers were `Verified`; that
+was a trial by hand, which no test repeats. None of this shows:
 
 - **AltID in production.** Its issuer certificate is another one, issued by a public CA where
   the test one is self-signed. No attestation signed under it has been through the library.
-- **any other wallet.** The other responses in the tests are built by the tests.
-- **an answer to a link this flow wrote.** The captured response answered a request of the same
-  shape, made by a trial server.
+- **any other wallet.** The other responses in the tests are built by the tests, except the
+  example in AltID's guide, which does not verify.
 
 ## Cryptographic review
 
@@ -251,8 +255,7 @@ the real federation rather than against fixtures written by the same hands as th
 
 The reports themselves are working notes and are not published. **None of the four was
 independent**: the same person wrote the code and audited it, which catches slips and
-cannot catch blind spots. The fourth, like the ones before it, was conducted with model
-assistance.
+cannot catch blind spots.
 
 `verifier-mdoc` and `AgeVerificationFlow` came after the fourth review, and none of the four
 covers them.

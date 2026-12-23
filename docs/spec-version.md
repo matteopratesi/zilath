@@ -28,8 +28,8 @@
   as read on 2026-12-18; the annex carries no version number. `AgeVerificationFlow` follows it,
   over OpenID4VP 1.0: the `redirect_uri` client identifier prefix (§5.9.3), DCQL for `mso_mdoc`
   and the session transcript of a request by redirect (Appendix B.2.6.1). Where the profile is
-  silent on what a relying party answers the wallet, the guide "Technical Integration: AltID",
-  version 1.0.2, is followed.
+  silent on what a relying party answers the wallet, the answers the README tells the application
+  to give follow the guide "Technical Integration: AltID", version 1.0.2.
 - **ISO/IEC 18013-5** is not freely available and has not been read for this library: what it asks
   of an mdoc is applied through Multipaz 0.103.0, and by the checks `MdocCredentialVerifier`
   documents, which come from OpenID4VP, the profile and the guide.

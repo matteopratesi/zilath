@@ -50,7 +50,7 @@ Born for accessibility rights: letting a person with a disability prove an entit
 |---|---|
 | `verifier-core` | Pure JVM credential verification (SD-JWT VC). No framework; network I/O only through the fetcher you inject. |
 | `verifier-openid4vp` | Relying-party flows: transactions, request JWT, `direct_post`, replay protection. One for SD-JWT VC credentials, one for the EU Age Verification Profile. |
-| `verifier-mdoc` | Verification of ISO/IEC 18013-5 mdocs and X.509 issuer trust, on Multipaz. Only age verification needs it. Not published yet. |
+| `verifier-mdoc` | Verification of ISO/IEC 18013-5 mdocs, on Multipaz, and X.509 issuer trust. Only age verification needs it. |
 | `verifier-trust-itwallet` | OpenID Federation trust chain evaluation, `metadata_policy`. |
 | `verifier-spring-boot-starter` | Spring Boot auto-configuration and endpoints. |
 | `demo-checkout` | Demo app: fake event checkout unlocking a companion ticket. |
@@ -62,11 +62,12 @@ Boot application — it brings `verifier-openid4vp` and `verifier-core` with it 
 `verifier-trust-itwallet` beside it for OpenID Federation trust (`FederationTrustEvaluator`,
 `HttpFederationFetcher`), which the starter does not bring; or `verifier-core` alone to
 verify credentials with no framework, and no network I/O beyond the fetcher you give it.
+[Age verification](#age-verification) needs `verifier-mdoc` as well.
 
 ```kotlin
 dependencies {
-    implementation("dev.zilath:verifier-spring-boot-starter:0.5.0")
-    implementation("dev.zilath:verifier-trust-itwallet:0.5.0")
+    implementation("dev.zilath:verifier-spring-boot-starter:0.6.0")
+    implementation("dev.zilath:verifier-trust-itwallet:0.6.0")
 }
 ```
 
@@ -77,6 +78,14 @@ versions, and the [changelog](CHANGELOG.md) calls out separately every change th
 what a verifier accepts or rejects — those are the ones that can quietly let something
 through.
 
+Coming from **0.5.0**: recompile. `VerificationContext` gained a tenth parameter, with a
+default: Kotlin sources that call its constructor or `copy` compile as they did, Java sources
+have to pass it, and binaries do not link. A request with `claim_sets` now gets back the claims
+of one combination, the first that is satisfied, and no longer every claim that was satisfied.
+For an outcome read around the expiry of its transaction, expect `Expired` where 0.5.0 could
+still hand out the claims. The starter's Gradle constraint raises Tomcat to 11.0.30, for a new
+advisory. The changelog's 0.6.0 section has the details.
+
 Coming from **0.4.0**: no API change, but less verifies. A signature is checked only under
 ES256, ES384, ES512, PS256, PS384 or PS512, and an RSA key only from 3072 bits, as IT-Wallet
 1.4.7 asks (tests ATT-004 and ATT-006). An issuer, a wallet, a status list or a federation
@@ -85,14 +94,15 @@ an unlisted algorithm is `INVALID_ISSUER_SIGNATURE` or `INVALID_KEY_BINDING` eve
 issuer is untrusted, where 0.4.0 said `UNTRUSTED_ISSUER`. The starter also declares Gradle
 constraints that raise Tomcat and Jackson past their advisories; an application built with
 Spring Boot's dependency management takes these versions from its own BOM, and has to
-raise them itself. The changelog's 0.5.0 section has the details.
+raise them itself, or move to Spring Boot 4.1.4, which manages Tomcat 11.0.30 and Jackson 3.1.9.
+The changelog's 0.5.0 section has the details.
 
 Coming from **0.3.0**: recompile — several constructors gained parameters with defaults,
 which keeps sources compiling but not binaries linking. An outcome is read with the
 `PollToken` that `start()` returns, `awaitOutcome(txId, pollToken)`: the transaction id
 alone reads nothing. `Verified.claims` is an allowlist, and issuer plaintext nobody asked
-for is no longer returned. A DCQL query without `meta.vct_values` is refused when the
-request is built, and every key of `TrustAnchorConfig` needs its `kid`. The changelog's
+for is no longer returned. A DCQL query for an SD-JWT VC without `meta.vct_values` is refused
+when the request is built, and every key of `TrustAnchorConfig` needs its `kid`. The changelog's
 0.4.0 section lists the rest, under *Breaking* and *Changed*.
 
 Coming from **0.2.0**: `Verified.claims` no longer carries the issuer envelope. `iat`, `exp`,
@@ -120,19 +130,26 @@ Without `values`, judging the value is the application's job: a card disclosing
 `constant_attendance_allowance: false` is verified, and is not an entitlement — the demo
 checks the value itself.
 
-`Verified.claims` holds the requested claims that are present, plus `iss` and `vct`; for a
-query without `claims`, what the holder disclosed, plus `iss` and `vct`. Nothing else: not
+For an SD-JWT VC, `Verified.claims` holds the requested claims that are present (when the query
+has `claim_sets`, those of the first combination satisfied), plus `iss` and `vct`; for a query
+without `claims`, what the holder disclosed, plus `iss` and `vct`. Nothing else: not
 what a wallet disclosed beyond the request, not an issuer's plaintext claim nobody asked for,
 never the issuer envelope (`iat`, `exp`, `cnf`, `status` and the rest).
 
 ### Age verification
 
-`AgeVerificationFlow` asks a wallet whether its holder is over 18, and for nothing else, under
-the EU Age Verification Profile: the request travels whole in an `av://` link, unsigned, and
-the wallet posts back an mdoc, which `verifier-mdoc` verifies. **It is on `main` and in no
-release yet.** The tests replay a response from one wallet, the test app of the Danish AltID,
-which gave it on 2026-12-18 to a request of the same shape (what that does not show:
-[SECURITY.md](SECURITY.md#production-readiness)).
+`AgeVerificationFlow` asks a wallet for a Proof of Age under the EU Age Verification Profile;
+with the request below, whether its holder is over 18, and nothing else. The request travels
+whole in an `av://` link, unsigned, and the wallet posts back an mdoc, which `verifier-mdoc`
+verifies. One wallet has answered it so far, the test app of the Danish AltID (what that does
+not show: [SECURITY.md](SECURITY.md#production-readiness)).
+
+```kotlin
+dependencies {
+    implementation("dev.zilath:verifier-openid4vp:0.6.0") // the starter brings it
+    implementation("dev.zilath:verifier-mdoc:0.6.0")
+}
+```
 
 ```kotlin
 val issuers = X509TrustAnchor.fromPem(issuerPem, docTypes = setOf("eu.europa.ec.av.1"))
@@ -184,8 +201,9 @@ in [SECURITY.md](SECURITY.md#boundaries-the-library-does-not-defend).
 
 ### Revocation
 
-A credential that carries a `status` reference is checked by the application's
-`StatusChecker`; one without it is not revocable, and the checker is never called for it.
+An SD-JWT VC that carries a `status` reference is checked by the application's
+`StatusChecker`; one without it is not revocable, and the checker is never called for it. An
+mdoc that carries a `status` is rejected, without asking the checker.
 The library's checker for Token Status Lists is `OAuthStatusListChecker`, and the only piece
 it needs from the application is a `StatusListFetcher`, the network access: declare a
 `StatusListFetcher` bean and no `StatusChecker`, and the starter configures an
@@ -260,10 +278,11 @@ Requires JDK 21 (a Gradle toolchain will pick it up).
 A fake event checkout that unlocks a companion ticket by presenting the test PID from a
 wallet, with the PagoPA conformance tool acting as the wallet.
 
-**Node >= 22.13 is required** (or any Node 23+) — the tool imports `node:sqlite`, which
-became available unflagged in 22.13, and on a runtime without it the tool hangs rather than
-failing cleanly. With `nvm`: `source ~/.nvm/nvm.sh && nvm use 22`, then run the steps below
-from that same shell. The script checks this for you before doing anything else.
+**Node 22.13 or later is required** (on the 23 line, 23.4 or later) — the tool imports
+`node:sqlite`, which became available unflagged in those releases, and on a runtime without it
+the tool hangs rather than failing cleanly. With `nvm`: `source ~/.nvm/nvm.sh && nvm use 22`,
+then run the steps below from that same shell. The script checks this for you before doing
+anything else.
 
 1. Generate a self-signed RP certificate (the wallet requires the `x509_hash` scheme):
 
@@ -316,7 +335,7 @@ from that same shell. The script checks this for you before doing anything else.
 5. Once a presentation is verified, the page turns into a nominative companion ticket; the
    "ricevuta di verifica" link is the signed receipt a venue would keep — outcome, the
    venue's entitlement verdict and the time, never a document or a claim value. The demo
-   signs it from the ticket page, once its entitlement rule has been applied.
+   signs it when the ticket or the receipt page is opened, after its own rule has been applied.
 
    The demo pages answer only the browser that started the transaction, which holds its
    session cookie: open the ticket and the receipt there. With the tool's 1.2.1 release the

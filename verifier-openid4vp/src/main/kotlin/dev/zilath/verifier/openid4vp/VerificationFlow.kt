@@ -453,10 +453,11 @@ sealed interface FlowOutcome {
 
     /**
      * The presentation was verified. [claims] holds the requested claims that are present
-     * (for a query without `claims`, what the holder disclosed), plus `iss` and `vct` for an
-     * SD-JWT VC, and nothing else of the issuer envelope — the credential itself is already
-     * gone by the time this is returned. It says that the presentation is genuine, never that
-     * a value is the one the application needs.
+     * (with `claim_sets`, those of the first combination satisfied; for a query without
+     * `claims`, what the holder disclosed), plus `iss` and `vct` for an SD-JWT VC, and nothing
+     * else of the issuer envelope — the credential itself is already gone by the time this is
+     * returned. It says that the presentation is genuine, never that a value is the one the
+     * application needs.
      */
     data class Verified(
         val claims: DisclosedClaims,

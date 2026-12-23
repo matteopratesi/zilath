@@ -22,7 +22,8 @@ val moduleDescriptions =
     mapOf(
         "verifier-core" to
             "Credential verification for OpenID4VP relying parties: SD-JWT VC signature, " +
-            "key binding, disclosures and revocation status. Pure JVM, no framework, no network I/O.",
+            "key binding, disclosures and revocation status. Pure JVM, no framework; network I/O " +
+            "only through the fetcher you inject.",
         "verifier-openid4vp" to
             "OpenID4VP relying-party flow: transactions, signed request objects, direct_post " +
             "responses, replay protection and outcome-only verification receipts.",

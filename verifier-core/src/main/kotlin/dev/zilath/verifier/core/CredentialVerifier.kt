@@ -125,7 +125,8 @@ data class VerificationContext(
 sealed interface VerificationResult {
     /**
      * Every check passed. [claims] is an allowlist: with [VerificationContext.requestedClaims],
-     * the requested claims that are present; without, the claims the holder disclosed (a
+     * the requested claims that are present, or those of the first combination satisfied when
+     * the request has [RequestedClaims.claimSets]; without, the claims the holder disclosed (a
      * disclosed member of a plaintext object keeps its container, not its plaintext
      * siblings). Plus `iss` and `vct` in both cases. Never the issuer envelope (`iat`, `exp`,
      * `nbf`, `jti`, `sub`, `aud`, `cnf`, `status`, `_sd_alg`), every member of which is stable
