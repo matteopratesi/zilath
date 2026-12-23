@@ -36,7 +36,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
+import org.multipaz.cbor.DataItem
 import org.multipaz.cbor.Simple
+import org.multipaz.cbor.Tstr
+import org.multipaz.cbor.Uint
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.time.Clock
@@ -106,11 +109,24 @@ class AgeVerificationFlowEndToEndTest {
         val flow = flow("https://shop.example/age", trusting(wallet))
         for (ofAge in listOf(true, false)) {
             val started = flow.start(request)
-            val outcome = flow.handleWalletResponse(started.id, answer(wallet, parametersOf(started.qrPayload), ofAge))
+            val age = if (ofAge) Simple.TRUE else Simple.FALSE
+            val outcome = flow.handleWalletResponse(started.id, answer(wallet, parametersOf(started.qrPayload), age))
             assertAge(outcome.outcome, ofAge)
             assertAge(flow.awaitOutcome(started.id, started.pollToken), ofAge)
             assertThat(isOver18(flow.awaitOutcome(started.id, started.pollToken))).isEqualTo(ofAge)
             assertThat(isOver18(flow.awaitOutcome(started.id, PollToken("another")))).isFalse()
+        }
+    }
+
+    @Test
+    fun `a value the issuer did not sign as a boolean is verified, and is not old enough`() {
+        val wallet = TestWallet()
+        val flow = flow("https://shop.example/age", trusting(wallet))
+        for (value in listOf(Tstr("true"), Uint(1UL))) {
+            val started = flow.start(request)
+            val outcome = flow.handleWalletResponse(started.id, answer(wallet, parametersOf(started.qrPayload), value))
+            assertThat(outcome.outcome).isInstanceOf(FlowOutcome.Verified::class.java)
+            assertThat(isOver18(flow.awaitOutcome(started.id, started.pollToken))).isFalse()
         }
     }
 
@@ -121,7 +137,7 @@ class AgeVerificationFlowEndToEndTest {
         val first = flow.start(request)
         val second = flow.start(request)
 
-        val forTheFirst = answer(wallet, parametersOf(first.qrPayload), ofAge = true)
+        val forTheFirst = answer(wallet, parametersOf(first.qrPayload), Simple.TRUE)
         val moved = DirectPostBody(forTheFirst.parameters + ("state" to second.id.value))
         assertThat((flow.handleWalletResponse(second.id, moved).outcome as FlowOutcome.Rejected).reason)
             .isEqualTo(RejectionReason.INVALID_KEY_BINDING)
@@ -143,15 +159,14 @@ class AgeVerificationFlowEndToEndTest {
     private fun answer(
         wallet: TestWallet,
         asked: Map<String, String>,
-        ofAge: Boolean,
+        ageOver18: DataItem,
     ): DirectPostBody {
         val binding = MdocRequestBinding(DOC_TYPE, asked.getValue("client_id"), asked.getValue("response_uri"))
-        val age = mapOf("age_over_18" to if (ofAge) Simple.TRUE else Simple.FALSE)
         val response =
             wallet.deviceResponse(
                 binding,
                 asked.getValue("nonce"),
-                items = issuerItems(mapOf(DOC_TYPE to age)),
+                items = issuerItems(mapOf(DOC_TYPE to mapOf("age_over_18" to ageOver18))),
             )
         val vpToken = """{"proof_of_age":["${response.base64Url()}"]}"""
         return DirectPostBody(mapOf("vp_token" to vpToken, "state" to asked.getValue("state")))

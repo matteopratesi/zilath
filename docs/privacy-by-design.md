@@ -55,14 +55,17 @@ cannot stop it arriving. And if a wallet discloses more than the query asked for
 surplus is dropped before the outcome is returned: what reaches you is what you asked
 for, whatever the wallet sent.
 
-**An age verification hands over one boolean.** With the request `forAgeOver(18)` builds,
+**An age verification hands over one value.** With the request `forAgeOver(18)` builds,
 `AgeVerificationFlow` asks an mdoc for `age_over_18`, and what reaches you is
 `{"eu.europa.ec.av.1": {"age_over_18": true}}`, or `false`: no `iss` and no `vct`, which an mdoc
 does not have. The rest of the document stays in the verifier, although it is there: the
 holder's device key and the issuer's signature, either of which would link two presentations of
-one document; salted digests of the elements that were not disclosed; and the dates. The last day of validity can be the holder's birthday, since an
-issuer may end a Proof of Age on the day it stops being accurate, as AltID's guide says it does
-(2.2.2). Neither an outcome nor a rejection `detail` carries any of these.
+one document; salted digests of the elements that were not disclosed; and the dates. The last
+day of validity can be the holder's birthday, since an issuer may end a Proof of Age on the day
+it stops being accurate, as AltID's guide says it does (2.2.2). Neither an outcome nor a
+rejection `detail` carries any of these. That the value is a boolean is up to the issuer you
+trust: the verifier does not check it, and a text or a number the issuer signed would reach you
+as such. Compare it with `true`, as the README does, and nothing else passes.
 
 ## 3. What is retained, and for how long
 

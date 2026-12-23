@@ -120,14 +120,17 @@ are not bugs; a report about them will be closed with a pointer here.
    withdrawn counts as a revocation; with `offlineFallback = true`, a statement that cannot
    be fetched is taken from the chain, and a withdrawal is missed for as long as the
    superior that withdrew it cannot be reached.
-5. **An age verification proves that somebody is of age, not that your customer is.** The EU
-   Age Verification Profile, which `AgeVerificationFlow` follows, authenticates neither side of
-   the screen. The request is not signed, so the wallet knows who asks only by the address it
-   answers to; and nothing ties the answer to the browser that started. Whoever gets the link or
-   the QR code can answer it: an adult for a minor who sends it on, or the visitor of another
-   site that shows your link as its own. The library makes an answer good for one transaction,
-   once, and for the time to live, five minutes by default: a shorter one narrows the window and
-   closes nothing. The response is protected by TLS alone.
+5. **An age verification is about whoever answered, who may not be your customer.** First, what
+   it says of them is in the claim and not in the outcome: `Verified` means that the document
+   is genuine and answers this request, `age_over_18` may be `false`, and the application must let
+   somebody through only when it has read `true`. Then, whose age it is: the EU Age
+   Verification Profile, which `AgeVerificationFlow` follows, authenticates neither side of the
+   screen. The request is not signed, so the wallet knows who asks only by the address it
+   answers to; and nothing ties the answer to the browser that started. Whoever gets the link
+   or the QR code can answer it: an adult for a minor who sends it on, or the visitor of
+   another site that shows your link as its own. The library makes an answer good for one
+   transaction, once, and for the time to live, five minutes by default: a shorter one narrows
+   the window and closes nothing. The response is protected by TLS alone.
 6. **X.509 issuer trust is the list you configure, and nothing on it is checked for
    revocation.** `X509TrustEvaluator` asks no CRL and no OCSP responder: to stop trusting a
    signer, take it off the list. A CA on the list vouches for everyone it certifies, a web
