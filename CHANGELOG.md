@@ -60,14 +60,16 @@ application that uses either fetcher should move to this release.**
 
 With `offlineFallback`, off by default:
 
-- **What went wrong on this side no longer counts as an outage.** With all the lookups taken, the
-  thread interrupted or an error of the JVM, the chain the credential carries was used although no
-  superior had been asked. The issuer is now untrusted.
+- **What went wrong on this side no longer counts as an outage.** With all the lookups taken,
+  the thread interrupted or an error of the JVM, the chain the credential carries was used
+  although no superior had been asked. The issuer is now untrusted, unless another superior it
+  lists makes a valid chain.
 - **A credential key the issuer rotated out no longer comes back once its host has been seen.**
-  When that host does not answer, what it last served in a chain that validated is used, until it
-  expires, rather than the older configuration the credential carries. The memory is the
-  evaluator's, holds 64 issuers and starts empty. An issuer that changed its federation key within
-  the day has the credentials it issued before refused, while neither it nor its superior answers.
+  When that host does not answer, the latest configuration it served in a chain that validated
+  is used, until it expires, rather than the older configuration the credential carries. The
+  memory is the evaluator's, holds 64 issuers and starts empty. An issuer that changed its
+  federation key within the day has the credentials it issued before refused, while neither it
+  nor its superior answers.
 - A warning in the log names the entities that did not answer when an issuer is trusted this way.
 
 ### Security — what the verifier now refuses
@@ -139,8 +141,8 @@ With `offlineFallback`, off by default:
 ### Changed
 
 - **An issuer is trusted through any of its `authority_hints`, not only the first**: a superior
-  that does not answer, does not know it or leads to a chain that does not validate gives way to
-  the next.
+  that does not answer, that the fetcher refuses to ask, that does not know it or through which the
+  chain does not validate gives way to the next.
 - **With `offlineFallback` the online resolution comes first**, so a credential issued before its
   issuer changed superior is accepted.
 - **A trust evaluation starts no fetch after `maxEvaluationTime`** and makes 12 at most, or as many

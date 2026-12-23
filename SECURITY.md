@@ -152,8 +152,12 @@ are not bugs; a report about them will be closed with a pointer here.
    answered in a chain that validated, the evaluator uses what it served instead, until that
    expires; this memory belongs to the evaluator, holds 64 issuers and starts empty, so keep
    one for the life of the application. A warning in the log names the entities that did not
-   answer. A refused lookup, an interrupt or a spent `maxEvaluationTime` is not an outage: the
-   issuer is untrusted.
+   answer. An interrupt or a spent `maxEvaluationTime` is not an outage: the issuer is
+   untrusted. Nor is a refused lookup: another superior is tried, never the carried chain.
+   After an issuer changes its federation key, an outage of both it and its superior leaves its
+   earlier credentials untrusted until the superior answers. With `offlineFallback`,
+   `maxEvaluationTime` must leave room for one timeout of the fetcher for each host on the
+   chain: the default covers one intermediate.
 5. **An age verification is about whoever answered, who may not be your customer.** First, what
    it says of them is in the claim and not in the outcome: `Verified` means that the document
    is genuine and answers this request, `age_over_18` may be `false`, and the application must let

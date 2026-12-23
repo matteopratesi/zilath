@@ -39,10 +39,9 @@ import java.time.Duration
  *    At each level the anchor is asked first when it is listed, then the superior the
  *    `trust_chain` names, then the others in their order: one that does not answer, that the
  *    fetcher refuses to ask, that does not know the entity or that leads nowhere gives way to
- *    the next. A chain is validated as soon as it
- *    reaches the anchor, and the superiors through which it does not validate give way too. The
- *    first that does decides. The anchor's own configuration is verified with the configured keys
- *    before its fetch endpoint is used.
+ *    the next. A chain is validated as soon as it reaches the anchor, and the superiors through
+ *    which it does not validate give way too. The first that does decides. The anchor's own
+ *    configuration is verified with the configured keys before its fetch endpoint is used.
  *
  *    So a `trust_chain` is not taken as it is. The header is signed by the issuer at issuance
  *    and never changes, and taking it kept an issuer trusted until its statements expired,
