@@ -30,28 +30,41 @@ import java.time.Duration
  * keys, obtained out-of-band.
  *
  * Evaluation order:
- * 1. Without a `trust_chain` JWS header the chain is resolved online: the leaf entity
- *    configuration from `{iss}/.well-known/openid-federation`, then subordinate statements
- *    walking `authority_hints` up to the configured anchor, via the injectable
- *    [FederationFetcher]. The anchor's own configuration is verified with the configured
- *    keys before its fetch endpoint is used.
- * 2. With a `trust_chain` header, the provided chain's shape and anchor are checked first —
- *    a malformed one is refused without any fetch — and then it is REFRESHED: resolved
- *    online as in 1, following the superiors it names. The header is signed by the issuer at
- *    issuance and never changes, so taking it as it is kept an issuer trusted until its
- *    statements expired, however long ago its superior withdrew it; IT-Wallet 1.4.6 §6.9 and
- *    §6.12.1 require the chain to be verifiable online and refreshed when a connection is
- *    available. A statement the superior no longer serves is a revocation.
- * 3. With [offlineFallback] the provided chain is refreshed along its own path, one
- *    statement at a time: the leaf's configuration and each superior's statement about the
- *    entity below it are fetched fresh, and only a document that cannot be fetched at all
- *    (the fetcher throws anything but [FederationDocumentNotFoundException]) is replaced by
- *    the copy the chain carries — an expired copy is then untrusted. Every answer that
- *    comes back is final, including "no such statement". The superiors are asked even when
- *    the leaf's own configuration cannot be fetched, which the leaf controls: a withdrawn
- *    statement is missed only while the superior that withdrew it cannot be reached.
+ * 1. A `trust_chain` JWS header, when there is one, has its shape and its anchor checked first:
+ *    a malformed one is refused without any fetch.
+ * 2. The chain is resolved online: the leaf entity configuration from
+ *    `{iss}/.well-known/openid-federation`, then subordinate statements walking
+ *    `authority_hints` up to the configured anchor, via the injectable [FederationFetcher].
+ *    At each level the anchor is asked first when it is listed, then the superior the
+ *    `trust_chain` names, then the others in their order: one that does not answer, does not
+ *    know the entity or leads nowhere gives way to the next. The anchor's own configuration is
+ *    verified with the configured keys before its fetch endpoint is used.
  *
- * Every subordinate statement must be valid for at most [maxStatementLifetime], 24 hours by
+ *    So a `trust_chain` is not taken as it is. The header is signed by the issuer at issuance
+ *    and never changes, and taking it kept an issuer trusted until its statements expired,
+ *    however long ago its superior withdrew it; IT-Wallet 1.4.6 §6.9 and §6.12.1 require the
+ *    chain to be verifiable online and refreshed when a connection is available. A statement the
+ *    superior no longer serves is a revocation.
+ * 3. With `offlineFallback`, a `trust_chain`, and a federation that could not be reached — no
+ *    path led to the anchor and one of the entities asked did not answer — the chain is
+ *    refreshed along its own path. Each superior on it, from the anchor down, is asked for its
+ *    statement about the entity below it, and the leaf last for its configuration. Only a
+ *    document that cannot be fetched at all is replaced by the copy the chain carries; an expired
+ *    copy is then untrusted. Every answer that comes back is final, including "no such
+ *    statement": a withdrawn statement is missed only while the superior that withdrew it
+ *    cannot be reached.
+ * 4. The chain is validated, whichever way it came together. One that reaches the anchor and does
+ *    not validate is untrusted: nothing else is tried.
+ *
+ * An evaluation makes up to 12 fetches — more only when `maxChainLength` is above 6, up to one
+ * walk of that length — never two of the same URL, and starts none once `maxEvaluationTime` is
+ * over. When either runs out the issuer is untrusted, with `offlineFallback` too: a superior that
+ * was not asked is not one that did not answer. The same goes for a fetch the fetcher refused
+ * to make (a [dev.zilath.verifier.core.LookupSlotsTakenException] or an
+ * [dev.zilath.verifier.core.UnusableUrlException]) and for an interrupted thread, whose interrupt
+ * flag stays set.
+ *
+ * Every subordinate statement must be valid for at most `maxStatementLifetime`, 24 hours by
  * default: IT-Wallet 1.4.6 §6.11.1 wants a revocation propagated within 24 hours, so a
  * trust chain must not be valid for longer than that, and a chain expires with its
  * earliest statement. Entity configurations are not capped: the production issuer's lives
@@ -66,32 +79,54 @@ import java.time.Duration
  * issue ([TrustDecision.Trusted.credentialTypes]): the `vct` of every SD-JWT entry in the
  * same resolved metadata's `credential_configurations_supported` — none, and so no type at
  * all, when the section is absent. Trust marks are not checked.
- *
- * @param maxChainLength the most statements a trust chain may hold: the leaf's
- *   configuration and the subordinate statements up to the anchor's. The anchor's own
- *   configuration, which may close a provided chain, is not counted. Four by default: a
- *   leaf under two intermediates.
- * @param offlineFallback false (the default) for a relying party that is online — every
- *   decision reflects the federation as it is now. True for deployments that must keep
- *   working through an outage: a superior that cannot be reached is then answered for by
- *   its statement in the chain the credential carries, at the cost of not seeing that
- *   superior's revocations until it is reachable again.
  */
-class FederationTrustEvaluator(
-    anchor: TrustAnchorConfig,
+class FederationTrustEvaluator internal constructor(
     private val fetcher: FederationFetcher,
-    clock: Clock,
-    maxChainLength: Int = DEFAULT_MAX_CHAIN_LENGTH,
-    private val offlineFallback: Boolean = false,
-    maxStatementLifetime: Duration = DEFAULT_MAX_STATEMENT_LIFETIME,
+    private val rules: ChainRules,
+    private val offlineFallback: Boolean,
+    private val nanoTime: () -> Long,
 ) : TrustEvaluator {
-    init {
-        require(!maxStatementLifetime.isNegative && !maxStatementLifetime.isZero) {
-            "the maximum statement lifetime must be positive"
-        }
-    }
+    /**
+     * An evaluator that trusts what [anchor] vouches for, as the documents from [fetcher] say.
+     *
+     * @param maxChainLength the most statements a trust chain may hold: the leaf's
+     *   configuration and the subordinate statements up to the anchor's. The anchor's own
+     *   configuration, which may close a provided chain, is not counted. Four by default: a
+     *   leaf under two intermediates.
+     * @param offlineFallback false (the default) for a relying party that is online — every
+     *   decision reflects the federation as it is now. True for deployments that must keep
+     *   working through an outage: an entity that cannot be reached is then answered for by
+     *   its document in the chain the credential carries. For a superior, the cost is not seeing
+     *   its revocations until it is reachable again; for the issuer itself, whose own
+     *   configuration is taken from the header too, a credential key it has rotated out counts
+     *   again meanwhile, up to the `exp` of that configuration.
+     * @param maxStatementLifetime the longest a subordinate statement may be valid for.
+     * @param maxEvaluationTime how long one evaluation may go on starting fetches: it ends at
+     *   most one fetch later. Twenty seconds by default, twice what [HttpFederationFetcher]
+     *   takes at most for one document. With `offlineFallback` it must leave room for two hosts
+     *   that do not answer, the issuer's and the anchor's: a fetcher that waits longer than half
+     *   of it for one document turns an outage into an untrusted issuer.
+     */
+    @Suppress("LongParameterList") // Settings, each independent of the others and with a default.
+    constructor(
+        anchor: TrustAnchorConfig,
+        fetcher: FederationFetcher,
+        clock: Clock,
+        maxChainLength: Int = DEFAULT_MAX_CHAIN_LENGTH,
+        offlineFallback: Boolean = false,
+        maxStatementLifetime: Duration = DEFAULT_MAX_STATEMENT_LIFETIME,
+        maxEvaluationTime: Duration = DEFAULT_MAX_EVALUATION_TIME,
+    ) : this(
+        fetcher,
+        ChainRules(anchor, clock, maxChainLength, maxStatementLifetime, maxEvaluationTime),
+        offlineFallback,
+        System::nanoTime,
+    )
 
-    private val rules = ChainRules(anchor, clock, maxChainLength, maxStatementLifetime)
+    init {
+        require(rules.maxStatementLifetime > Duration.ZERO) { "the maximum statement lifetime must be positive" }
+        require(rules.maxEvaluationTime > Duration.ZERO) { "the maximum evaluation time must be positive" }
+    }
 
     override fun evaluate(issuerChain: IssuerTrustInput): TrustDecision =
         runCatching {
@@ -100,12 +135,9 @@ class FederationTrustEvaluator(
             // issuer only when there was one. IT-Wallet 1.4.6 makes iss REQUIRED in the
             // credential, and the leaf must be the entity that issued it.
             val issuer = issuerChain.issuer ?: trustFail("credential has no iss claim")
-            val provided = issuerChain.trustChain
-            if (provided.isEmpty()) {
-                validateChain(resolveChain(fetcher, issuer, rules), issuer, rules)
-            } else {
-                refreshedOrProvided(provided, issuer)
-            }
+            val provided = issuerChain.trustChain.ifEmpty { null }?.let { providedChainOf(it, issuer, rules) }
+            val chain = resolve(issuer, provided)
+            validateChain(chain.statements.map { it.serialized }, issuer, rules)
         }.getOrElse { failure ->
             when (failure) {
                 is TrustFailure -> TrustDecision.Untrusted(failure.message)
@@ -115,18 +147,17 @@ class FederationTrustEvaluator(
             }
         }
 
-    private fun refreshedOrProvided(
-        provided: List<String>,
+    private fun resolve(
         issuer: String,
-    ): TrustDecision.Trusted {
-        val checked = providedChainOf(provided, issuer, rules)
-        val refreshed =
-            if (offlineFallback) {
-                refreshAlongProvidedPath(fetcher, issuer, checked, rules)
-            } else {
-                resolveChain(fetcher, issuer, rules, checked.superiors)
+        provided: ProvidedChain?,
+    ): ResolvedChain {
+        val documents = FederationDocuments(fetcher, rules, nanoTime)
+        return runCatching { resolveChain(documents, issuer, rules, provided?.superiors.orEmpty()) }
+            .getOrElse { failure ->
+                // Every other failure is the federation's answer, or this side's own.
+                if (failure !is FederationUnreachable || !offlineFallback || provided == null) throw failure
+                refreshAlongProvidedPath(documents, provided, rules)
             }
-        return validateChain(refreshed, issuer, rules)
     }
 }
 
@@ -137,6 +168,12 @@ class FederationTrustEvaluator(
  * signed them (OID-FED 1.0 §3), and only that key verifies them. The anchor's own entity
  * configuration publishes its keys with their `kid`s; copying that `jwks` is the way to
  * configure them.
+ *
+ * They stay as they are configured: what the anchor publishes later never changes them, and a
+ * statement or a configuration of the anchor's signed with a key that is not here is refused.
+ * So when the anchor announces a new key, add it beside the old one before the anchor starts to
+ * sign with it, and take the old one out once nothing it signed is in use. Otherwise every
+ * issuer is untrusted from that day on.
  */
 data class TrustAnchorConfig(
     val entityId: String,
@@ -155,9 +192,8 @@ data class TrustAnchorConfig(
  * Thrown by a [FederationFetcher] when the server ANSWERS that the document does not exist
  * — HTTP 404 or 410 from a well-known URL or a fetch endpoint. That is how a superior
  * withdraws an entity: it stops serving the statement about it. The evaluator takes it as
- * the federation's answer and fails the chain, even with an offline fallback, which covers
- * only a federation that cannot be reached. Any other exception from the fetcher counts as
- * not reached.
+ * the federation's answer, even with an offline fallback, which covers only a federation that
+ * cannot be reached: that superior no longer vouches for the entity.
  */
 class FederationDocumentNotFoundException(
     message: String? = null,
@@ -178,12 +214,25 @@ class FederationDocumentNotFoundException(
  * against the same rules — and when the deployment has an internal network to protect,
  * refuse destinations that resolve into it. [HttpFederationFetcher] does, within the limit
  * [dev.zilath.verifier.core.HttpDocumentFetcher] states.
+ *
+ * One evaluation makes several fetches, one after the other on the thread that asked for it,
+ * which may be the one serving a request: three for an issuer directly under the anchor, two more
+ * for each entity between them, and up to 12 when documents lead elsewhere — anyone can write a
+ * credential whose `iss` does. [FederationTrustEvaluator] starts none after its
+ * `maxEvaluationTime`, so the longest it holds the thread is that and one timeout of the
+ * fetcher's.
  */
 fun interface FederationFetcher {
     /**
      * Returns the response body for [url]. Throws [FederationDocumentNotFoundException] when
      * the server says there is no such document, and any other exception on a transport
-     * error.
+     * error, which counts as a host that cannot be reached.
+     *
+     * Except these, which end the evaluation, because they say that the host was not asked:
+     * [dev.zilath.verifier.core.LookupSlotsTakenException] and
+     * [dev.zilath.verifier.core.UnusableUrlException], and an [InterruptedException] or an
+     * [java.io.InterruptedIOException] that is not a timeout, or anything thrown while the
+     * thread is interrupted. They count as the cause of another exception too.
      */
     fun fetch(url: String): String
 }

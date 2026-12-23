@@ -48,7 +48,25 @@ internal open class TrustFailure(
  * offline-fallback mode may answer with the copy of that document the credential's chain
  * carries — an answer that says no, including "no such statement", is never papered over.
  */
-internal class FederationUnreachable(
+internal open class FederationUnreachable(
+    message: String,
+) : TrustFailure(message)
+
+/**
+ * The trust anchor's own configuration could not be fetched. Every chain ends there, so no
+ * other superior is worth asking.
+ */
+internal class AnchorUnreachable(
+    message: String,
+) : FederationUnreachable(message)
+
+/**
+ * Ends the evaluation where it is: neither another superior nor a carried document makes good
+ * for it. Above all for a document that was not asked for, because the time or the fetches
+ * allowed were spent, or the fetcher or the thread was stopped: counted as unreachable, that
+ * would trust an issuer whose superior was there to say no.
+ */
+internal class EvaluationOver(
     message: String,
 ) : TrustFailure(message)
 
@@ -190,6 +208,11 @@ internal val DEFAULT_MAX_STATEMENT_LIFETIME: Duration = Duration.ofHours(MAX_STA
 
 private const val MAX_STATEMENT_LIFETIME_HOURS = 24L
 
+/** Twice what the library's fetcher takes at most for one document. */
+internal val DEFAULT_MAX_EVALUATION_TIME: Duration = Duration.ofSeconds(MAX_EVALUATION_SECONDS)
+
+private const val MAX_EVALUATION_SECONDS = 20L
+
 /**
  * A provided chain whose shape has been checked, ends at the configured anchor and passes
  * through no entity twice — no signature, no fetch yet: the leaf's configuration and the
@@ -210,6 +233,7 @@ internal class ChainRules(
     val clock: Clock,
     val maxChainLength: Int = DEFAULT_MAX_CHAIN_LENGTH,
     val maxStatementLifetime: Duration = DEFAULT_MAX_STATEMENT_LIFETIME,
+    val maxEvaluationTime: Duration = DEFAULT_MAX_EVALUATION_TIME,
 )
 
 /** Tolerance for a federation peer's clock differing from ours. */

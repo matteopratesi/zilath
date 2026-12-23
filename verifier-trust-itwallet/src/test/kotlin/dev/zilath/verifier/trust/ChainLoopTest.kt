@@ -112,10 +112,23 @@ class ChainLoopTest {
     }
 
     @Test
-    fun `resolved from scratch the same federation is untrusted, never trusted for the leaf's own key`() {
-        // The leaf's first hint is F, whose only hint leads back to the leaf: that hint is
-        // not used, and the walk has nowhere left to go.
+    fun `resolved from scratch the same federation is trusted for the anchor's key, not the leaf's own`() {
+        // The leaf lists F first, but the anchor is asked before it.
         val online = FederationTrustEvaluator(anchorConfig(), federation, clock)
+        assertThat(trustedKeyIds(online.evaluate(inputFor()))).containsExactly("pinned-by-the-anchor")
+    }
+
+    @Test
+    fun `a superior whose only hint leads back is a dead end`() {
+        // F again, and no other superior: its hint is not used, and there is nowhere left to go.
+        val served =
+            mapOf(
+                "$LEAF_ID/.well-known/openid-federation" to
+                    FederationFixtures.leafConfiguration(authorityHint = loopEntity),
+                "$loopEntity/.well-known/openid-federation" to loopConfiguration,
+                "$loopEntity/fetch?sub=${encode(LEAF_ID)}" to loopAboutLeaf,
+            )
+        val online = FederationTrustEvaluator(anchorConfig(), fetcherOf(served), clock)
         assertThat(untrustedReason(online.evaluate(inputFor()))).contains("no authority_hints leading")
     }
 
