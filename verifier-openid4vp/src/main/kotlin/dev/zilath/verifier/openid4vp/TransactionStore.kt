@@ -55,8 +55,16 @@ import java.time.Instant
  * Flows of different kinds may share a store: each answers for the transactions whose
  * [Transaction.request] is of the kind it serves, and to it the others are unknown — it neither
  * reads nor changes them. They share its capacity too: where a flood of starts of one kind must
- * not turn the other away, give each flow a store. Two relying parties may not share one: a flow
- * does not tell another's transactions from its own when both ask for the same kind of credential.
+ * not turn the other away, give each flow a store.
+ *
+ * Give a store one flow of each kind, within one relying party too. Should two of a kind share
+ * one all the same, each tells its own transactions by the end of their ids, a short digest of
+ * its client id and response URI base: to it an id the other generated is unknown and left as
+ * it is. The digest is made of public values and is not a secret or an authenticator. It does
+ * not tell apart two flows with the same client id and response URI base: either completes the
+ * other's transactions, under its own trust and status rules. Nor is an id of another shape
+ * than the generated one judged by it, such as one opened before ids carried the digest. Every
+ * node serving one flow must be configured with the same two values.
  *
  * `TransactionStoreContractTest` checks properties 1 to 5 — not retention, which a generic
  * test cannot observe without waiting on the store's own clock: extend it with a factory for

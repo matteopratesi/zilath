@@ -71,7 +71,11 @@ class AgeVerificationFlow(
             config.transactionTimeToLive,
             sameDeviceCallbackBase = null,
             logger,
-            TransactionKind(newResponseKey = null) { it.expectedDocType() == PROOF_OF_AGE_DOC_TYPE },
+            TransactionKind(
+                newResponseKey = null,
+                // Its client id is the response URI behind a fixed prefix (see clientIdOf).
+                digest = flowDigestOf(REDIRECT_URI_PREFIX + config.responseUriBase, config.responseUriBase),
+            ) { it.expectedDocType() == PROOF_OF_AGE_DOC_TYPE },
         )
 
     /** The store this flow created, and therefore closes. */

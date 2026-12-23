@@ -42,7 +42,9 @@ class TransactionLifecycleTest : FlowTestSupport() {
             config.transactionTimeToLive,
             sameDeviceCallbackBase = null,
             System.getLogger("test"),
-            TransactionKind(newResponseKey = null) { it.expectedDocType() == PROOF_OF_AGE_DOC_TYPE },
+            TransactionKind(newResponseKey = null, digest = "ageFlow0") {
+                it.expectedDocType() == PROOF_OF_AGE_DOC_TYPE
+            },
         )
 
     private val presented = DirectPostBody(mapOf("vp_token" to "x"))
@@ -131,6 +133,77 @@ class TransactionLifecycleTest : FlowTestSupport() {
         assertThat(ageFlow.handleWalletResponse(byAge.id, ageBody).outcome).isEqualTo(FlowOutcome.Verified(ofAge))
         assertThat(pidFlow.handleWalletResponse(byPid.id, pidBody).outcome)
             .isInstanceOf(FlowOutcome.Verified::class.java)
+    }
+
+    @Test
+    fun `a flow leaves alone what another flow of its kind opened in the same store`() {
+        // The other flow's trust evaluator and status checker would decide the answer.
+        val elsewhere =
+            listOf(
+                config.copy(clientId = "https://other.example"),
+                config.copy(endpoints = config.endpoints.copy(responseUriBase = "https://rp.example/other")),
+            ).map { OpenId4VpVerificationFlow(it, SdJwtVcCredentialVerifier(), store, clock) }
+        val open = pidFlow.start(pid)
+        val returning = pidFlow.start(pid, FlowMode.SAME_DEVICE)
+        val ticket = pidFlow.handleWalletResponse(returning.id, walletBody(returning, source = pidFlow)).redirectUri
+        val code = checkNotNull(ticket).substringAfter("response_code=")
+
+        whetherExpiredOrNot(open.id, returning.id) {
+            for (other in elsewhere) {
+                for (theirs in listOf(open, returning)) {
+                    assertThat(other.requestJwtFor(theirs.id)).isNull()
+                    assertThat(other.awaitOutcome(theirs.id, theirs.pollToken)).isEqualTo(FlowOutcome.Unknown)
+                    assertThat(other.consumeResponseCode(theirs.id, code)).isNull()
+                    for (body in listOf(presented, declined)) {
+                        assertThat(other.handleWalletResponse(theirs.id, body)).isEqualTo(unknown)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `an age flow leaves alone what an age flow answered elsewhere opened`() {
+        val verifier =
+            object : CredentialVerifier {
+                override fun verify(
+                    presentation: RawPresentation,
+                    ctx: VerificationContext,
+                ) = VerificationResult.Verified(ofAge)
+            }
+        val (here, there) =
+            listOf("https://rp.example/age", "https://rp.example/other-age").map {
+                AgeVerificationFlow(AgeVerificationConfiguration(it, config.trustEvaluator), verifier, store, clock)
+            }
+        val started = here.start(proofOfAge)
+        val body = DirectPostBody(mapOf("vp_token" to """{"proof_of_age": ["x"]}""", "state" to started.id.value))
+
+        assertThat(there.handleWalletResponse(started.id, body)).isEqualTo(unknown)
+        assertThat(here.handleWalletResponse(started.id, body).outcome).isEqualTo(FlowOutcome.Verified(ofAge))
+    }
+
+    @Test
+    fun `a flow configured alike, as on another node, serves the transaction`() {
+        val node = OpenId4VpVerificationFlow(config, SdJwtVcCredentialVerifier(), store, clock)
+        val started = pidFlow.start(pid)
+        assertThat(node.handleWalletResponse(started.id, walletBody(started, source = node)).outcome)
+            .isInstanceOf(FlowOutcome.Verified::class.java)
+    }
+
+    @Test
+    fun `an id of another shape than the generated one is served whatever it ends with`() {
+        // Transactions opened before ids carried a digest have 22 characters.
+        val generated = checkNotNull(store.get(pidFlow.start(pid).id))
+        assertThat(generated.id.value).matches("[A-Za-z0-9_-]{30}")
+        for (id in listOf("AAAAAAAAAAAAAAAAAAAAAA", "tx-1", "x".repeat(31), "." + "x".repeat(29))) {
+            store.put(generated.copy(id = TransactionId(id)))
+            assertThat(pidFlow.requestJwtFor(TransactionId(id))).`as`(id).isNotNull()
+        }
+    }
+
+    @Test
+    fun `the two values of a flow digest are joined unambiguously`() {
+        assertThat(flowDigestOf("https://rp.example/a", "b")).isNotEqualTo(flowDigestOf("https://rp.example/", "ab"))
     }
 
     @Test

@@ -53,7 +53,10 @@ class OpenId4VpVerificationFlow(
             config.transactionTimeToLive,
             config.endpoints.sameDeviceCallbackBase,
             logger,
-            TransactionKind(::newTransactionEncryptionKey) { it.credentialFormat() != MSO_MDOC },
+            TransactionKind(
+                ::newTransactionEncryptionKey,
+                flowDigestOf(config.clientId, config.endpoints.responseUriBase),
+            ) { it.credentialFormat() != MSO_MDOC },
         )
 
     /** The store this flow created, and therefore closes. */
