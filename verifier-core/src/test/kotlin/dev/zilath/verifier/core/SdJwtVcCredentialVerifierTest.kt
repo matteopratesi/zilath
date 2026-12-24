@@ -272,7 +272,7 @@ class SdJwtVcCredentialVerifierTest {
 
     @Test
     fun `a credential whose status uri is not a usable https url never reaches the status checker`() {
-        // SECURITY.md B1 promised this shape rule for the status list URI; the fourth
+        // SECURITY.md boundary 1 promised this shape rule for the status list URI; the fourth
         // internal review found that a credential pointing at a cloud metadata address was
         // handed straight to the fetcher, and verified when the fetch failed open.
         val checked = mutableListOf<StatusReference>()

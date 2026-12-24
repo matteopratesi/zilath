@@ -123,7 +123,7 @@ class OAuthStatusListChecker(
         // The credential's issuer chose this URI: an entity trusted for signatures, not for
         // network destinations. The verifier already refuses a credential whose URI fails
         // the rule, so this guards a caller that builds a StatusReference by hand — before
-        // the fetcher sees it, not after (SECURITY.md B1). A query string is legal here.
+        // the fetcher sees it, not after (SECURITY.md, boundary 1). A query string is legal here.
         requireNotNull(usableHttpsUriOrNull(statusRef.uri)) { "status list uri is not a usable https url" }
         val token = fetcher.fetch(statusRef.uri)
         // Checked before parsing, for the same reason the inflated size is: the token comes

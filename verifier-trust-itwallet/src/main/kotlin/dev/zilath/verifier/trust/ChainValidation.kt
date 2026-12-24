@@ -209,7 +209,7 @@ private fun checkLifetime(
  * ATT-004: `ACCEPTED_JWS_ALGORITHMS` in the core). [verifiesWithAny] refuses the others
  * anyway; this says so, where "does not verify" would send an operator looking for a forged
  * signature in a valid one. [what] names the statement by a position or a role, never by a
- * value read from the document, as every [TrustFailure] message must.
+ * value read from the document.
  */
 @OptIn(InternalZilathApi::class)
 internal fun requireAcceptedAlgorithm(
