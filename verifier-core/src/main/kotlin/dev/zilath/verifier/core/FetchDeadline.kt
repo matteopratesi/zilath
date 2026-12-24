@@ -26,12 +26,13 @@ import java.util.concurrent.TimeUnit
 /** The instant a fetch must be done by: [total] after it began. */
 internal class FetchDeadline(
     private val total: Duration,
+    private val nanoTime: () -> Long = System::nanoTime,
 ) {
-    private val endsAt = System.nanoTime() + total.toNanos()
+    private val endsAt = nanoTime() + total.toNanos()
 
     /** What is left of the fetch's time; [HttpTimeoutException] once nothing is. */
     fun remaining(): Duration {
-        val left = endsAt - System.nanoTime()
+        val left = endsAt - nanoTime()
         if (left <= 0) throw exceeded()
         return Duration.ofNanos(left)
     }

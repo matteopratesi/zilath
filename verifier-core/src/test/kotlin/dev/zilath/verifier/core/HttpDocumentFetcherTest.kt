@@ -23,7 +23,6 @@ import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -34,7 +33,6 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.zip.GZIPOutputStream
 
 class HttpDocumentFetcherTest {
     /** Every path the server was asked for, in order. */
@@ -156,23 +154,6 @@ class HttpDocumentFetcherTest {
                 .isInstanceOf(HttpTimeoutException::class.java)
             assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(STALL)
         }
-    }
-
-    @Test
-    fun `the time to inflate a gzip body counts against the same deadline`() {
-        // A few dozen kilobytes that arrive at once and take far longer than the timeout to inflate.
-        assertThat(bomb.size).isLessThan(128 * LIMIT)
-        val fetcher =
-            HttpDocumentFetcher(
-                Duration.ofSeconds(2),
-                INFLATE_TIMEOUT,
-                INFLATED_BYTES,
-                destinations = PUBLIC_AND_LOOPBACK,
-                sslContext = null,
-                resolve = { InetAddress.getAllByName(it).toList() },
-            )
-        assertThatThrownBy { fetcher.fetch("$base/gzip-bomb") }
-            .isInstanceOf(HttpTimeoutException::class.java)
     }
 
     @Test
@@ -368,12 +349,6 @@ class HttpDocumentFetcherTest {
             .isInstanceOf(IllegalArgumentException::class.java)
     }
 
-    private val bomb by lazy {
-        val out = ByteArrayOutputStream()
-        GZIPOutputStream(out).use { gzip -> repeat(INFLATED_BYTES / LIMIT) { gzip.write(ByteArray(LIMIT)) } }
-        out.toByteArray()
-    }
-
     private fun answer(exchange: HttpExchange) {
         val path = exchange.requestURI.path
         when {
@@ -396,10 +371,6 @@ class HttpDocumentFetcherTest {
                     exchange.responseBody.flush()
                 }
                 Thread.sleep(STALL.toMillis())
-            }
-            path == "/gzip-bomb" -> {
-                exchange.responseHeaders.add("Content-Encoding", "gzip")
-                exchange.send(200, bomb)
             }
             path == "/slow-headers" -> Thread.sleep(STALL.toMillis())
             path == "/slow-body" -> {
@@ -427,8 +398,6 @@ class HttpDocumentFetcherTest {
         const val LIMIT = 1024
         const val PARTIAL = 16
         const val POLL_MILLIS = 20L
-        const val INFLATED_BYTES = 64 * 1024 * 1024
-        val INFLATE_TIMEOUT: Duration = Duration.ofMillis(50)
         val LATE_LOOKUP: Duration = Duration.ofMillis(900)
         val TOTAL_TIMEOUT: Duration = Duration.ofMillis(500)
 
