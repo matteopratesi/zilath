@@ -20,12 +20,20 @@ import com.nimbusds.jose.JWEAlgorithm
 import com.nimbusds.jose.JWSAlgorithm
 import com.nimbusds.jose.jwk.Curve
 import com.nimbusds.jose.jwk.ECKey
+import com.nimbusds.jose.jwk.KeyOperation
 import com.nimbusds.jose.jwk.KeyUse
 import dev.zilath.verifier.core.StatusChecker
 import dev.zilath.verifier.core.TrustEvaluator
+import java.net.URI
 import java.time.Duration
 
-/** The public endpoints the wallet interacts with, without trailing slash. */
+/**
+ * The public endpoints the wallet interacts with, without trailing slash.
+ *
+ * Each is an `https` URL with a host and no user, query or fragment, and does not end in a
+ * slash; a path is fine. Plain `http` is taken for `localhost` and `127.0.0.1` only, so that
+ * local development needs no TLS terminator. Anything else throws [IllegalArgumentException].
+ */
 data class RpEndpoints(
     /** Base of the request object endpoint: the transaction id is appended as a path segment. */
     val requestUriBase: String,
@@ -46,7 +54,60 @@ data class RpEndpoints(
      * the Spring starter's does; GET is always served.
      */
     val requestUriMethodPost: Boolean = false,
-)
+) {
+    init {
+        requireEndpoint("requestUriBase", requestUriBase)
+        requireEndpoint("responseUriBase", responseUriBase)
+        sameDeviceCallbackBase?.let { requireEndpoint("sameDeviceCallbackBase", it) }
+    }
+
+    private fun requireEndpoint(
+        name: String,
+        url: String,
+    ) {
+        val uri = httpsOrLoopbackUri(url)
+        val plain = uri != null && listOf(uri.rawUserInfo, uri.rawQuery, uri.rawFragment).all { it == null }
+        require(plain && !url.endsWith("/")) {
+            "$name must be an https URL with a host (http for localhost only), " +
+                "with no user, query, fragment or final slash"
+        }
+    }
+}
+
+/**
+ * [url] parsed, when it is an `https` URL with a host, or a plain `http` one for the exact
+ * loopback hosts, parsed and not prefix-matched ("http://localhost.evil" must not pass); null
+ * otherwise.
+ */
+internal fun httpsOrLoopbackUri(url: String): URI? =
+    runCatching { URI(url) }.getOrNull()?.takeIf { uri ->
+        !uri.host.isNullOrBlank() &&
+            (uri.scheme == "https" || (uri.scheme == "http" && uri.host in LOOPBACK_HOSTS))
+    }
+
+private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1")
+
+/**
+ * A key's `key_ops` (RFC 7517 §4.3), when it has one, must allow what the key is for: one of
+ * [needed]. Publishing drops the member, see [publishedJwk].
+ */
+internal fun requireKeyOperations(
+    name: String,
+    key: ECKey,
+    vararg needed: KeyOperation,
+) {
+    val operations = key.keyOperations ?: return
+    require(needed.any { it in operations }) {
+        "$name key_ops must include ${needed.joinToString(" or ") { it.identifier() }}"
+    }
+}
+
+/**
+ * The public half of [key] to publish, without `key_ops`: it describes what the private half
+ * may do, and on a public key it stops an importer that honours it (WebCrypto) from verifying
+ * or agreeing with it, and contradicts the `use` added here.
+ */
+internal fun publishedJwk(key: ECKey): ECKey.Builder = ECKey.Builder(key.toPublicJWK()).keyOperations(null)
 
 /**
  * The relying party's long-lived keys. They carry PRIVATE material, so an instance must
@@ -84,6 +145,7 @@ data class RpKeys(
         require(
             requestSigningKey.algorithm in setOf(null, JWSAlgorithm.ES256),
         ) { "requestSigningKey must be for ES256" }
+        requireKeyOperations("requestSigningKey", requestSigningKey, KeyOperation.SIGN)
         responseEncryptionKey?.let { encryption ->
             requireProfileKey("responseEncryptionKey", encryption)
             require(encryption.keyUse in setOf(null, KeyUse.ENCRYPTION)) {
@@ -92,6 +154,12 @@ data class RpKeys(
             require(encryption.algorithm in setOf(null, JWEAlgorithm.ECDH_ES)) {
                 "responseEncryptionKey must be for ECDH-ES"
             }
+            requireKeyOperations(
+                "responseEncryptionKey",
+                encryption,
+                KeyOperation.DERIVE_KEY,
+                KeyOperation.DERIVE_BITS,
+            )
         }
         // The fourth internal review found nothing comparing the two: the same key for both
         // jobs, or two keys under one kid — which the wallet uses to pick one (RFC 7517
@@ -164,6 +232,7 @@ data class RelyingPartyConfiguration(
     val maxWalletResponseLength: Int = DEFAULT_MAX_WALLET_RESPONSE_LENGTH,
 ) {
     init {
+        require(clientId.isNotBlank()) { "clientId must not be blank" }
         require(maxWalletResponseLength > 0) { "maxWalletResponseLength must be positive" }
         requireValidTimeToLive(transactionTimeToLive)
         // The federation key signs entity statements and nothing else: sharing it with the
@@ -240,7 +309,7 @@ internal fun requireValidTimeToLive(transactionTimeToLive: Duration) {
 }
 
 /** Distinct keys under distinct kids: one key, one purpose, one name (RFC 7517 §4.5). */
-private fun requireDistinctKeys(keys: List<ECKey>) {
+internal fun requireDistinctKeys(keys: List<ECKey>) {
     require(keys.map { it.computeThumbprint() }.toSet().size == keys.size) {
         "the relying party keys must be distinct: one key per purpose"
     }

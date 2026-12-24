@@ -149,8 +149,7 @@ object ArfBaselineProfile : WalletProfile {
  * and `use: "enc"` — verifiers are expected to advertise the key USE.
  */
 internal fun publicEncryptionJwk(key: ECKey): ECKey =
-    ECKey
-        .Builder(key.toPublicJWK())
+    publishedJwk(key)
         .algorithm(com.nimbusds.jose.JWEAlgorithm.ECDH_ES)
         .keyUse(com.nimbusds.jose.jwk.KeyUse.ENCRYPTION)
         .build()
