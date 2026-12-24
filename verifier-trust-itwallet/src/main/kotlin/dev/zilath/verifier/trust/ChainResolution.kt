@@ -75,12 +75,9 @@ private fun validated(
 ): ValidatedChain {
     val statements = listOf(leaf) + links.map { it.statement }
     val decision = validateChain(statements.map { it.serialized }, issuer, rules)
-    // The statement above each one is about its issuer. The last is the anchor's, whose
-    // configuration was verified before it was used.
-    links.zipWithNext { link, above ->
-        link.superiorConfiguration?.let {
-            requireGenuineIntermediateConfiguration(it, above.statement.federationJwks, rules)
-        }
+    // The last link is the anchor's, whose configuration was verified before it was used.
+    links.dropLast(1).forEach { link ->
+        link.superiorConfiguration?.let { requireGenuineIntermediateConfiguration(it, rules) }
     }
     return ValidatedChain(leaf, isLeafFetched, links, decision)
 }

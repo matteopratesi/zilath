@@ -96,9 +96,8 @@ private fun verifyTopDown(
  * The anchor's entity configuration, fetched while resolving a chain online, checked with
  * the configured keys BEFORE its `federation_fetch_endpoint` is used.
  *
- * An intermediate's configuration cannot be verified at that point — its keys come from
- * the statement about it, fetched next, so [requireGenuineIntermediateConfiguration] does it
- * later — but the anchor's keys are known out-of-band. It
+ * What is asked of an intermediate's configuration is in
+ * [requireGenuineIntermediateConfiguration]; the anchor's keys are known out-of-band. It
  * used to be taken as served: whoever could answer for the anchor's well-known URL (a
  * proxying fetcher, an interposed name or certificate) pointed the library at a fetch
  * endpoint of their choosing, and the forgery surfaced only when the statement from there
@@ -116,21 +115,29 @@ internal fun requireGenuineAnchorConfiguration(
 }
 
 /**
- * The entity configuration of an intermediate, fetched while resolving a chain, checked with
- * [attestedKeys], those the verified statement of its superior gives it, and for its validity
- * window. Its own `jwks` would prove nothing. It cannot be checked before it is used: the
- * superior's statement is asked for after the intermediate's configuration has said where its
- * own statements are and who its superiors are. So a chain is accepted only once this holds.
+ * The entity configuration of an intermediate, fetched while resolving a chain. It only says
+ * where to ask for statements and who the superiors are: every statement is verified with keys
+ * configured or attested from above, whatever it says.
+ *
+ * Checked here: its validity window and a signature that verifies with the key its `kid` names
+ * in its own `jwks`, as OID-FED 1.0 §3.2 asks of an entity configuration, and that the
+ * algorithm is an accepted one. Not the keys its superior attests: while the intermediate changes
+ * its key, the two sets can differ. It is checked after it has been used, so a chain is accepted
+ * only once this holds.
  */
 internal fun requireGenuineIntermediateConfiguration(
     configuration: EntityStatement,
-    attestedKeys: List<JWK>,
     rules: ChainRules,
 ) {
-    checkValidityWindow(configuration, rules.clock.instant())
-    requireAcceptedAlgorithm(configuration, "an intermediate's entity configuration")
-    if (!verifiesWithAny(configuration.jwt, listOf(keyNamedBy(configuration, attestedKeys)))) {
-        trustFail("an intermediate's entity configuration does not verify with the keys its superior attests")
+    try {
+        checkValidityWindow(configuration, rules.clock.instant())
+        requireAcceptedAlgorithm(configuration, "it")
+        val ownKey = keyNamedBy(configuration, configuration.federationJwks)
+        if (!verifiesWithAny(configuration.jwt, listOf(ownKey))) {
+            trustFail("its signature does not verify with the key its kid names in its own jwks")
+        }
+    } catch (failure: TrustFailure) {
+        trustFail("an intermediate's entity configuration is refused: ${failure.message}")
     }
 }
 
