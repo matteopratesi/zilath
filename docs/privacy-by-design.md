@@ -29,7 +29,7 @@ travels unsigned in the link, what comes back is an mdoc, and no revocation stat
 | Request | A DCQL query naming the credential type and the claim paths you ask for | Signed into the request object (JAR) the wallet fetches |
 | Response | The wallet's response, carrying the SD-JWT VC presentation and its key-binding JWT. **Encrypted only on profiles that require it** — see below | Decrypted or parsed in memory; never written |
 | Verification | Issuer signature, trust chain, key binding (`nonce`, `aud`, `sd_hash`), disclosure digests, validity window, the claims the request asked for, revocation status | Nothing written anywhere |
-| Fetches | With `FederationTrustEvaluator`, the federation documents of the issuer and of its superiors; the status list the credential points at | Requested from the issuer's host, its superiors and the status list's host, at every verification; the library caches none of them (§5) |
+| Fetches | With `FederationTrustEvaluator`, the federation documents of the issuer and of its superiors; the status list the credential points at | Requested from the issuer's host, its superiors and the status list's host, at every verification; the library caches none of them, unless you set `decisionCacheTime`, which skips the federation's for an issuer trusted in the last minutes (§5) |
 | Result | `Verified(claims)` — the requested claims that are present (with `claim_sets`, those of the first combination satisfied; for a query without `claims`, the claims the holder disclosed) plus `iss` and `vct`; the rest of the SD-JWT VC envelope (`cnf`, `status`, `sub`, `aud`, `exp`, `nbf`, `iat`, `jti`, `_sd_alg`) never, see §4 — or `Rejected(reason)` | Returned to your application; recorded on the transaction |
 
 **Whether the response is encrypted depends on the profile you select.** `ItWalletProfile`, the
@@ -102,7 +102,8 @@ minutes by default, one hour at most), on any store: past it a verified outcome 
 its description (a same-device one whose browser never came back reads `Expired`). The default
 `InMemoryTransactionStore` holds them in the process heap and redacts the entry within 30
 seconds of expiry, even in an idle process, then removes it a minute later. The claims are never
-written to disk by this library. The diagnostic text does leave the transaction: the Spring
+written to disk by this library, and the starter refuses a multipart body before anything reads
+it, since the servlet container would write what a wallet sent to temporary files. The diagnostic text does leave the transaction: the Spring
 starter logs the reason and the `detail` of every rejection, and the code of every wallet error,
 and there it lives as long as your logs do.
 
@@ -190,8 +191,10 @@ An honest list is more useful than a short one.
    person at the checkout, and do not put it in anything user-facing.
 3. **Once we hand you the claims, what happens to them is yours.** `Verified(claims)` is a
    value in your process. This library cannot prevent your application from logging it,
-   storing it, or sending it somewhere. Nothing here substitutes for your own review of
-   what you do with the result.
+   storing it, or sending it somewhere. The `toString` of the claims and of a presentation
+   leaves the values out, so that a log line written without thinking does not carry them; the
+   claims themselves are a plain JSON object, and print whole. Nothing here substitutes for your
+   own review of what you do with the result.
 4. **Trust evaluation and revocation checking leak metadata.** Fetching a status list
    tells whoever serves it that someone, at your address, is checking a credential at that
    moment. The format hides the index in a large list, but that depends on the issuer
@@ -200,18 +203,21 @@ An honest list is more useful than a short one.
    from where. With `FederationTrustEvaluator`, every verification also contacts the issuer's
    host and every superior, and the direct superior is asked about the issuer by name: they
    learn that your server is verifying one of that issuer's credentials, and when, and an
-   `iss` unique to a credential would identify it. A short-lived cache in your
-   `StatusListFetcher` or `FederationFetcher` reduces the repeated signal, not the first, and
+   `iss` unique to a credential would identify it. The evaluator's `decisionCacheTime`, off by
+   default and 15 minutes at most, spares them the verifications that follow one already made for
+   the same issuer; a short-lived cache in your `StatusListFetcher` or `FederationFetcher` does as
+   much for whoever serves those documents. Either reduces the repeated signal, not the first, and
    a revocation or a withdrawal is then heard later by as much.
 5. **Only the credential's own issuer may answer for its status.** The status list token is
    validated before it is believed — signature against the issuer's trusted keys, `typ`,
-   `sub` against the referenced URI, and expiry. The specification allows a credential to
-   point at a *separate* status issuer but defines no way to trust one, so this library
-   refuses those: the answer is `UNKNOWN`, and `UNKNOWN` is a rejection. **If your
-   population's credentials delegate their status lists to a third party, every one of
-   those verifications fails** — a denied entitlement, not a warning. Check this against a
-   real credential before deploying, and tell us if you hit it: there is no setting for it
-   today, and only a `StatusChecker` of your own can accept such a list.
+   `sub` against the referenced URI, and expiry, with a minute of tolerance for the clocks.
+   The specification allows a credential to point at a *separate* status issuer but defines
+   no way to trust one, so this library refuses those: the answer is `UNKNOWN`, and
+   `UNKNOWN` is a rejection. **If your population's credentials delegate their status lists
+   to a third party, every one of those verifications fails** — a denied entitlement, not a
+   warning. Check this against a real credential before deploying, and tell us if you hit
+   it: there is no setting for it today, and only a `StatusChecker` of your own can accept
+   such a list.
 6. **A status list older than a day stops counting as an answer.** The draft only
    *recommends* `exp`, so a compliant token can carry none and would never go stale —
    a captured "nobody is revoked" list could then be replayed indefinitely. The freshness

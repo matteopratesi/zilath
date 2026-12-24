@@ -43,7 +43,8 @@ not been run yet.
   refuses such a chain, so the PID of the tool's 1.2.1 release is rejected
   `UNTRUSTED_ISSUER`.
 - Wallet **authorization error responses** are posted to the same `response_uri` and the RP
-  must acknowledge them with HTTP 200 (`direct_post` semantics).
+  must acknowledge them with HTTP 200 (`direct_post` semantics). Under `direct_post.jwt` an error
+  is taken both in clear and inside the encrypted response.
 
 ## Age verification: the AltID guide and what the app does
 
@@ -66,8 +67,9 @@ Integration: AltID", version 1.0.2.
   an attestation expires after 30 days or on the holder's birthday, whichever comes first, with
   the issuance date always set 30 days before: so `signed` can lie days before the attestation
   was made. The verifier refuses a document whose `signed` date is outside the validity of its
-  signer's certificate (`INVALID_ISSUER_SIGNATURE`), so one dated before a new certificate's
-  `notBefore` would be refused. None has been observed.
+  signer's certificate (`INVALID_ISSUER_SIGNATURE`, with a `detail` of its own), so one dated
+  before a new certificate's `notBefore` would be refused. None has been observed. To ask AltID:
+  how long after its `notBefore` a new certificate starts signing.
 - **The request does not say which formats the verifier takes.** OpenID4VP 1.0 has a verifier send
   `vp_formats_supported` in `client_metadata` when the wallet cannot know it otherwise. The
   example request of Annex A sends no `client_metadata`, and neither does `AgeVerificationFlow`:
@@ -95,7 +97,9 @@ Integration: AltID", version 1.0.2.
    published, and a `TrustMarkSource` renews marks without a restart. What remains is the onboarding itself
    — registration under a superior and the fetch endpoints a real federation requires —
    which needs a counterpart (IPZS test environment or the AgID registration procedure,
-   still unpublished).
+   still unpublished). `policy_uri` and `logo_uri`, which IT-Wallet 1.4.7 requires in a leaf's
+   `federation_entity`, are published only when configured (`RpFederationConfig.policyUri` and
+   `logoUri`), so that a relying party without them still starts.
 3. **`metadata_policy` operators**: applied — `value`, `add`, `default`,
    `one_of`, `subset_of`, `superset_of`, `essential` are merged anchor-first and resolved
    against the leaf metadata; the credential keys come from the resolved metadata.
@@ -111,7 +115,8 @@ Integration: AltID", version 1.0.2.
    npm, where the latest is 1.2.1. The profile's text has not changed, and a wallet may still
    follow it, so the verifier keeps accepting BOTH forms of its own identifier (never a
    third party's).
-5. Status list tokens are validated per draft §8.3 — signature, `typ`, `sub`, expiry — but
+5. Status list tokens are validated per draft §8.3 — signature, `typ`, `sub`, expiry, with a
+   minute of tolerance — but
    only when signed by the **issuer of the credential being checked**. The draft permits a
    separate Status Issuer (§11.3) and mandates no way to establish trust in one, so a token
    from any other entity is `UNKNOWN`. Supporting a third-party status issuer needs a policy

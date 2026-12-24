@@ -43,9 +43,9 @@ import java.util.Locale
  * Not on the list, so refused: `RS256`, `RS384` and `RS512`, `ES256K`, and `EdDSA`,
  * `Ed25519` and `Ed448` (the profile requires no Edwards-curve algorithm); and the HMAC
  * algorithms and `none`, which the list gives as MUST NOT. `ESP256`, `ESP384` and `ESP512`
- * are on the list as COSE algorithms (`-9`, `-51`, `-52`), whose JOSE counterparts are
- * `ES256`, `ES384` and `ES512`; this library has no COSE path, and Nimbus 10.3 does not
- * verify under the names either.
+ * are on the list as COSE algorithms (`-9`, `-51`, `-52`), which `verifier-mdoc` accepts; their
+ * JOSE counterparts are `ES256`, `ES384` and `ES512`, and Nimbus 10.3 does not verify under the
+ * other names.
  *
  * Every JWS signature the library checks goes through [verifiesWithAnyAcceptableKey], which
  * applies this set: the issuer JWT, the key binding JWT, the status list token and every

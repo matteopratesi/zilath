@@ -214,9 +214,10 @@ may block, never on an event loop.
   inject it by name (`@Qualifier`). As a plain bean it is a `VerificationFlow` like any other, and
   the starter would step back and serve its own endpoints with it. Build its verifier and its
   trust evaluator inside that method too: as plain beans they can end up, with no error, in the
-  starter's flow, which would then trust the issuers of the age documents or refuse every SD-JWT
-  VC. The response path must not be the starter's `/openid4vp/response`, and with Spring Security
-  it needs what the wallet endpoints [below](#with-spring-security) need.
+  starter's flow, which would then refuse every SD-JWT VC or, with a trust evaluator of your own,
+  trust the issuers of the age documents for them. The response path must not be the starter's
+  `/openid4vp/response`, and with Spring Security it needs what the wallet endpoints
+  [below](#with-spring-security) need.
 
 What the profile leaves undefended, above all that whoever receives the link can answer it, is
 in [SECURITY.md](SECURITY.md#boundaries-the-library-does-not-defend).
@@ -290,7 +291,8 @@ Why this shape:
 - `/.well-known/openid-federation` is the relying party's entity configuration, which the
   starter serves when `zilath.openid4vp.federation.entity-id` is set (and refuses to start
   if the relying party configuration then has no federation identity). Federations and
-  wallets read it anonymously.
+  wallets read it anonymously. IT-Wallet 1.4.7 requires `policy_uri` and `logo_uri` in it: set
+  `federation.policy-uri` and `federation.logo-uri` too.
 
 ## Build
 

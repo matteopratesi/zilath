@@ -17,12 +17,13 @@ trust anchor lists; its credential signing key has kid
 `dcb47a053c6c725838f6a5ea8855558f90ee3cf97eeb8a94fe7e6a0e364d3b27`.
 
 Tests that use them fix the clock at **1790290000**, inside all three validity windows:
-the subordinate statement lives 24 hours, so a test on a live clock would pass for one day
-and fail forever after. Why they are here: before 0.4.0 the library turned this chain,
-exactly as published, into `Untrusted` — a `metadata_policy` for `wallet_provider` applied
-to an entity that publishes no such metadata — so no genuine credential of this issuer
-could verify. A test on synthetic fixtures had not seen it, because the fixtures were
-written by the same hands as the code.
+the subordinate statement lives 24 hours — 86,400 seconds exactly, the default of
+`maxStatementLifetime` — so a test on a live clock would pass for one day and fail forever
+after. Why they are here: before 0.4.0 the library turned this chain, exactly as
+published, into `Untrusted` — a `metadata_policy` for `wallet_provider` applied to an
+entity that publishes no such metadata — so no genuine credential of this issuer could
+verify. A test on synthetic fixtures had not seen it, because the fixtures were written by
+the same hands as the code.
 
 The contact addresses inside are the ones the organisations publish in their federation
 metadata for this purpose; they identify offices, not people.
