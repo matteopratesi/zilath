@@ -52,14 +52,29 @@ import java.time.Instant
  *    transaction (see [Transaction]), so a store that keeps expired entries should redact
  *    them at [Transaction.expiresAt], as the in-memory one does, or remove them then.
  *
+ * Ids are compared exactly, case and trailing spaces included: a database column with a
+ * case-insensitive collation does not. And bound the entries: whoever reaches the page that
+ * starts a transaction makes the store grow, so past its bound a store should refuse with
+ * [TooManyTransactionsException], as the in-memory one does.
+ *
  * Flows of different kinds may share a store: each answers for the transactions whose
  * [Transaction.request] is of the kind it serves, and to it the others are unknown — it neither
  * reads nor changes them. They share its capacity too: where a flood of starts of one kind must
- * not turn the other away, give each flow a store. Two relying parties may not share one: a flow
- * does not tell another's transactions from its own when both ask for the same kind of credential.
+ * not turn the other away, give each flow a store.
  *
- * `TransactionStoreContractTest` checks properties 1 to 5 — not retention, which a generic
- * test cannot observe without waiting on the store's own clock: extend it with a factory for
+ * Give a store one flow of each kind, within one relying party too. Should two of a kind share
+ * one all the same, each tells its own transactions by the end of their ids, a short digest of
+ * its client id and response URI base: to it an id the other generated is unknown and left as
+ * it is. The digest is made of public values and is not a secret or an authenticator. It does
+ * not tell apart two flows with the same client id and response URI base: either completes the
+ * other's transactions, under its own trust and status rules. Nor is an id of another shape
+ * than the generated one judged by it, such as one opened before ids carried the digest. Every
+ * node serving one flow must be configured with the same two values.
+ *
+ * `TransactionStoreContractTest` checks properties 1 to 5 against one instance of the store: a
+ * store that is atomic, or up to date, only inside one node passes it, so test properties 2 and 4
+ * across two nodes yourself. It does not check retention, which a generic
+ * test cannot observe without waiting on the store's own clock. Extend it with a factory for
  * your store and run it. It is in the Zilath repository, in the test fixtures of
  * `verifier-openid4vp` (`src/testFixtures`), and NOT on Maven Central, where test fixtures
  * are not published: copy it into your tests — it needs only JUnit 5 and AssertJ — or build

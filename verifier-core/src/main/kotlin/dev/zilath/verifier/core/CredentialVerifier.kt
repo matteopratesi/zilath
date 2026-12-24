@@ -60,7 +60,11 @@ sealed interface RawPresentation {
 
 /** Everything the verifier needs to judge a single presentation. */
 data class VerificationContext(
-    /** The nonce this transaction challenged the wallet with. */
+    /**
+     * The nonce this transaction challenged the wallet with. A verifier only compares it: it
+     * is the caller that mints an unpredictable one for each request and accepts it once, as
+     * the flows of `verifier-openid4vp` do.
+     */
     val expectedNonce: String,
     /**
      * The relying party identifiers the key binding may be addressed to — normally one.
@@ -90,12 +94,26 @@ data class VerificationContext(
      * it rejects every presentation with [RejectionReason.INTERNAL_ERROR], since it hands over
      * only what was requested. Its paths are then a namespace and an element.
      *
+     * For an SD-JWT VC its paths must not index an array ([ClaimPathSegment.Index]): a context
+     * without [mdocBinding] whose paths do is refused when it is built.
+     *
      * When present, a presentation that does not satisfy it is rejected with
      * [RejectionReason.QUERY_NOT_SATISFIED]: none of the combinations
      * [RequestedClaims.claimSets] allows (without `claim_sets`: all the claims) is
      * satisfied. A requested claim is satisfied when its path selects something in the
-     * credential (OpenID4VP 1.0 §7) and, when it names [RequestedClaim.values], something
-     * it selects equals one of them in type and value (§6.3). Issuer plaintext satisfies it
+     * credential (OpenID4VP 1.0 §7) that answers it and, when it names
+     * [RequestedClaim.values], something that answers equals one of them in type and value
+     * (§6.3). A selected primitive answers, a disclosed JSON null included; a null in the plaintext
+     * of the payload's top level is read as an absent claim. An object or array answers too
+     * when it has a primitive at some depth beneath it. One with none answers only if nothing was
+     * left out of it: where its signed form holds, at any depth, a digest that no disclosure
+     * matched, it does not answer, as a claim that is absent. That also refuses a holder
+     * whose issuer signed a container empty and padded it with decoy digests (RFC 9901
+     * §4.2.5), which no verifier can tell from one whose members were withheld.
+     *
+     * A query for an object or an array therefore promises that there is a value in it, disclosed
+     * or in plaintext, or that the issuer signed it with nothing to disclose, not which members:
+     * name every member you depend on. Issuer plaintext satisfies it
      * as well as a disclosure does. [VerificationResult.Verified.claims] then carries only
      * the requested paths that are present — for a claim with `values`, only the selected
      * elements that match, so a value outside them is never handed over — plus, for an SD-JWT
@@ -114,7 +132,12 @@ data class VerificationContext(
     init {
         require(expectedAudiences.isNotEmpty()) { "at least one expected audience is required" }
         require(expectedAudiences.none { it.isBlank() }) { "an expected audience must not be blank" }
+        require(mdocBinding != null || requestedClaims?.claims.orEmpty().none { it.indexesAnArray() }) {
+            "an SD-JWT VC claims path must not index an array: select elements with null and constrain them with values"
+        }
     }
+
+    private fun RequestedClaim.indexesAnArray(): Boolean = path.any { it is ClaimPathSegment.Index }
 
     companion object {
         val DEFAULT_KEY_BINDING_MAX_AGE: Duration = Duration.ofMinutes(5)
@@ -125,7 +148,8 @@ data class VerificationContext(
 sealed interface VerificationResult {
     /**
      * Every check passed. [claims] is an allowlist: with [VerificationContext.requestedClaims],
-     * the requested claims that are present; without, the claims the holder disclosed (a
+     * the requested claims that are present, or those of the first combination satisfied when
+     * the request has [RequestedClaims.claimSets]; without, the claims the holder disclosed (a
      * disclosed member of a plaintext object keeps its container, not its plaintext
      * siblings). Plus `iss` and `vct` in both cases. Never the issuer envelope (`iat`, `exp`,
      * `nbf`, `jti`, `sub`, `aud`, `cnf`, `status`, `_sd_alg`), every member of which is stable

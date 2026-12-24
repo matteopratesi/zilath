@@ -22,6 +22,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatIllegalArgumentException
 import org.junit.jupiter.api.Test
 
 /**
@@ -225,7 +226,7 @@ class RequestedClaimsEnforcementTest {
     }
 
     @Test
-    fun `array components select by index, null selects every element`() {
+    fun `null selects every element of an array`() {
         val compact =
             credential {
                 arrClaim("nationalities") {
@@ -235,9 +236,15 @@ class RequestedClaimsEnforcementTest {
             }
         assertThat(claimsOf(verifyWith(query(requested("nationalities", null)), compact))["nationalities"])
             .isEqualTo(json("""["IT","FR"]"""))
-        assertThat(claimsOf(verifyWith(query(requested("nationalities", 1)), compact))["nationalities"])
-            .isEqualTo(json("""["FR"]"""))
-        assertThat(verifyWith(query(requested("nationalities", 2)), compact)).isEqualTo(notSatisfied)
+    }
+
+    @Test
+    fun `an array index in an SD-JWT VC request is refused when the context is built`() {
+        for (query in listOf(query(requested("nationalities", 0)), query(requested("degrees", null, "years", 1)))) {
+            assertThatIllegalArgumentException()
+                .isThrownBy { testContext(requestedClaims = query) }
+                .withMessageContaining("null and constrain them with values")
+        }
     }
 
     @Test
@@ -259,10 +266,9 @@ class RequestedClaimsEnforcementTest {
 
     @Test
     fun `a pointer into the wrong kind of element is an error, not a match`() {
-        // OpenID4VP §7: a string component on something that is not an object, an index or
-        // null on something that is not an array, abort processing.
+        // OpenID4VP §7: a string component on something that is not an object, or null on
+        // something that is not an array, abort processing.
         assertThat(verifyWith(query(requested("given_name", "first")))).isEqualTo(notSatisfied)
-        assertThat(verifyWith(query(requested("given_name", 0)))).isEqualTo(notSatisfied)
         assertThat(verifyWith(query(requested("given_name", null)))).isEqualTo(notSatisfied)
     }
 
@@ -291,6 +297,112 @@ class RequestedClaimsEnforcementTest {
             }
         val claims = claimsOf(verifyWith(query(requested("degrees", null, "type")), compact))
         assertThat(claims["degrees"]).isEqualTo(json("""[{"type":"Bachelor"}]"""))
+    }
+
+    /** A credential with [claims], verified with [disclose] and asked for [name] by itself. */
+    private fun answerTo(
+        name: String,
+        disclose: (JsonArray) -> Boolean = { false },
+        claims: DisclosableObjectSpecBuilder.() -> Unit,
+    ) = verifyWith(query(requested(name)), credential(disclose, claims))
+
+    @Test
+    fun `an object or an array whose content is all withheld does not answer`() {
+        val address: DisclosableObjectSpecBuilder.() -> Unit = {
+            objClaim("address") {
+                sdClaim("locality", "Roma")
+                sdClaim("street", "Via Roma 1")
+            }
+        }
+        assertThat(answerTo("address", claims = address)).isEqualTo(notSatisfied)
+        val nationalities: DisclosableObjectSpecBuilder.() -> Unit = { arrClaim("nationalities") { sdClaim("IT") } }
+        assertThat(answerTo("nationalities", claims = nationalities)).isEqualTo(notSatisfied)
+        // Disclosed as a whole, its members withheld.
+        val whole: DisclosableObjectSpecBuilder.() -> Unit = { sdObjClaim("address") { sdClaim("locality", "Roma") } }
+        val outer = { disclosure: JsonArray -> (disclosure[1] as? JsonPrimitive)?.content == "address" }
+        assertThat(answerTo("address", outer, whole)).isEqualTo(notSatisfied)
+    }
+
+    @Test
+    fun `emptied containers inside a container do not answer for it`() {
+        val nested: DisclosableObjectSpecBuilder.() -> Unit = {
+            objClaim("address") { objClaim("geo") { sdClaim("lat", 41) } }
+        }
+        assertThat(answerTo("address", claims = nested)).isEqualTo(notSatisfied)
+        val inArray: DisclosableObjectSpecBuilder.() -> Unit = {
+            objClaim("address") { arrClaim("lines") { sdClaim("Via Roma 1") } }
+        }
+        assertThat(answerTo("address", claims = inArray)).isEqualTo(notSatisfied)
+        val objects: DisclosableObjectSpecBuilder.() -> Unit = {
+            arrClaim("entitlements") {
+                objClaim { sdClaim("code", "a") }
+                objClaim { sdClaim("code", "b") }
+            }
+        }
+        assertThat(answerTo("entitlements", claims = objects)).isEqualTo(notSatisfied)
+    }
+
+    @Test
+    fun `one primitive at any depth answers for the containers above it`() {
+        val claims: DisclosableObjectSpecBuilder.() -> Unit = {
+            objClaim("address") {
+                objClaim("geo") {
+                    sdClaim("lat", 41)
+                    sdClaim("lon", 12)
+                }
+            }
+        }
+        val result = answerTo("address", { (it[1] as JsonPrimitive).content == "lat" }, claims)
+        assertThat(claimsOf(result)["address"]).isEqualTo(json("""{"geo":{"lat":41}}"""))
+        // A null the issuer signed beside a withheld member: it is a primitive, and it answers.
+        val digest = TestVectors.digestOf(TestVectors.encodeDisclosure("""["c2FsdA","locality","Roma"]"""))
+        val nullMember = TestVectors.handMade(mapOf("address" to mapOf("note" to null, "_sd" to listOf(digest))))
+        assertThat(claimsOf(verifyWith(query(requested("address")), nullMember))["address"])
+            .isEqualTo(json("""{"note":null}"""))
+    }
+
+    @Test
+    fun `a container signed with nothing to disclose still answers`() {
+        val compact =
+            credential {
+                objClaim("address") {}
+                arrClaim("nationalities") {}
+            }
+        val claims = claimsOf(verifyWith(query(requested("address"), requested("nationalities")), compact))
+        assertThat(claims["address"]).isEqualTo(json("{}"))
+        assertThat(claims["nationalities"]).isEqualTo(json("[]"))
+    }
+
+    @Test
+    fun `null selects only the elements that answer`() {
+        // The first element is withheld whole, so those after it move up once recreated.
+        val compact =
+            credential({ (it.last() as JsonPrimitive).content !in setOf("a", "gone") }) {
+                arrClaim("entitlements") {
+                    sdClaim("gone")
+                    objClaim { sdClaim("code", "a") }
+                    objClaim { claim("code", "b") }
+                    objClaim {}
+                }
+            }
+        val claims = claimsOf(verifyWith(query(requested("entitlements", null)), compact))
+        assertThat(claims["entitlements"]).isEqualTo(json("""[{"code":"b"},{}]"""))
+    }
+
+    @Test
+    fun `a container that does not answer gives way to the next claim set`() {
+        val sets =
+            query(
+                requested("address", id = "a"),
+                requested("family_name", id = "f"),
+                claimSets = listOf(listOf("a"), listOf("f")),
+            )
+        val compact =
+            credential(withholding("Roma", "locality")) {
+                objClaim("address") { sdClaim("locality", "Roma") }
+                sdClaim("family_name", "Lovelace")
+            }
+        assertThat(claimsOf(verifyWith(sets, compact)).keys).containsExactlyInAnyOrder("family_name", "iss", "vct")
     }
 
     @Test

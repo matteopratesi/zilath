@@ -42,12 +42,16 @@ import java.util.Base64
  * 1. the context says what the response answers: [VerificationContext.mdocBinding], and
  *    [VerificationContext.requestedClaims] with every path a namespace and an element. Without
  *    them the rejection is [RejectionReason.INTERNAL_ERROR], since the fault is the caller's;
- * 2. the presentation is within [VerificationContext.presentationLimits], before it is decoded;
- * 3. it is base64url, of at most `maxDeviceResponseBytes` bytes, and CBOR with no map key sent
- *    twice;
+ * 2. the presentation is no longer than the `maxLength` of
+ *    [VerificationContext.presentationLimits], before it is decoded;
+ * 3. it is base64url, of at most `maxDeviceResponseBytes` bytes, and CBOR with every integer and
+ *    length in its shortest form, no map key sent twice, none that is an array, a map or a tag, no
+ *    more than 32 arrays, maps and tags one inside another, the embedded CBOR included, nor a COSE
+ *    header or key of more than 32 labels;
  * 4. it is a DeviceResponse version "1.0" with status 0 and one document, whose Mobile Security
  *    Object is version "1.0" too;
- * 5. the issuer signature and the device signature use ES256, ES384 or ES512, each on the curve
+ * 5. the document carries from one to 8 certificates of its issuer, and the issuer signature and
+ *    the device signature use ES256, ES384 or ES512, each on the curve
  *    its hash goes with; a document with no device signature, or with a MAC, is refused;
  * 6. the [TrustEvaluator] trusts the issuer, by the certificates the document carries;
  * 7. the issuer signature, the digests of the elements, the validity of the document at the
@@ -71,6 +75,8 @@ import java.util.Base64
  * - [VerificationContext.expectedAudiences], [VerificationContext.expectedVcts] and
  *   [VerificationContext.keyBindingMaxAge] are not read: the device signature is over the request
  *   itself, and the type requested is that of the binding;
+ * - the other two of [VerificationContext.presentationLimits], which are about disclosures, are
+ *   not read either;
  * - [VerificationContext.statusChecker] is never asked;
  * - the validity of the document has no tolerance for a clock that is behind or ahead, and no
  *   ceiling on how far it may reach.
@@ -81,9 +87,17 @@ import java.util.Base64
  * The certificates the document carries also have to pass the validation of the mdoc library
  * underneath, whatever the evaluator says of them. Not supported: a chain with a critical extension
  * other than key usage, basic constraints, extended key usage and subject alternative name in any
- * of its certificates. That includes a CA with name constraints, which RFC 5280 has marked critical.
+ * of its certificates, which includes a CA with name constraints, since RFC 5280 has them marked
+ * critical; a CA certificate without a key usage, or with a brainpool key; a certificate signed
+ * with RSASSA-PSS that is sent with the one above it; a self-issued certificate of a key rollover
+ * under a root whose path length leaves no room for it, though RFC 5280 does not count it.
  * Such a document is rejected with [RejectionReason.INVALID_ISSUER_SIGNATURE] even when the
- * evaluator trusts its issuer, and no choice of anchor changes that.
+ * evaluator trusts its issuer, and no choice of anchor changes that. What concerns the
+ * certificates above the signer's is avoided by an issuer that sends the signer's alone.
+ *
+ * Nor is a Mobile Security Object whose `keyAuthorizations` is present and empty, or holds an empty
+ * `nameSpaces`, `dataElements` or list of elements: it is rejected with
+ * [RejectionReason.MALFORMED].
  *
  * Every rejection's `detail` is one of the fixed `MdocPhrases`, except the reason the evaluator
  * gives for not trusting an issuer, which is cut and made printable. An exception about the
@@ -100,9 +114,10 @@ class MdocCredentialVerifier internal constructor(
      *   context's limit on the text: decoding CBOR takes far more memory than the bytes it reads,
      *   since every one of them can open a map or an array of its own. The default,
      *   [DEFAULT_MAX_DEVICE_RESPONSE_BYTES], is many times a response that carries a few elements;
-     *   one that carries a portrait may need more. Raise it no further than that takes: a response
-     *   made for it costs time with the square of its size, seconds at a few hundred KiB, before
-     *   its issuer is known to be trusted.
+     *   one that carries a portrait may need more. Raise it no further than that takes: everything
+     *   within it is decoded, at a cost in time and memory that grows with its size, before its
+     *   issuer is known to be trusted. The shapes of CBOR known to cost far more than their size
+     *   are refused before that.
      * @throws IllegalArgumentException if [maxDeviceResponseBytes] is not positive.
      */
     constructor(
@@ -159,6 +174,9 @@ class MdocCredentialVerifier internal constructor(
 
     private fun checkAlgorithms(document: UnverifiedDocument) {
         if (document.issuerCertificateChain.isEmpty()) reject(RejectionReason.MALFORMED, MdocPhrases.NO_ISSUER_CHAIN)
+        if (document.issuerCertificateChain.size > MAX_ISSUER_CERTIFICATES) {
+            reject(RejectionReason.MALFORMED, MdocPhrases.CHAIN_TOO_LONG)
+        }
         if (!isAcceptedAlgorithm(document.issuerAlgorithm, document.issuerKeyCurve)) {
             reject(RejectionReason.INVALID_ISSUER_SIGNATURE, MdocPhrases.ISSUER_ALGORITHM)
         }
@@ -223,6 +241,13 @@ class MdocCredentialVerifier internal constructor(
     }
 
     companion object {
+        /**
+         * The most certificates of `x5chain`: the signer and the authorities above it, which in a
+         * real chain are a few. Each is verified against the next, so their number is bounded
+         * before anyone does it.
+         */
+        private const val MAX_ISSUER_CERTIFICATES = 8
+
         /** 64 KiB: the largest DeviceResponse decoded unless the constructor says otherwise. */
         const val DEFAULT_MAX_DEVICE_RESPONSE_BYTES: Int = 64 * 1024
 

@@ -46,7 +46,7 @@ internal fun outcomeClaims(
     recreated: RecreatedClaims,
     requested: RequestedClaims?,
 ): JsonObject {
-    val kept = if (requested == null) recreated.disclosedPaths else satisfiedPathsOrReject(recreated.claims, requested)
+    val kept = if (requested == null) recreated.disclosedPaths else satisfiedPathsOrReject(recreated, requested)
     return withoutEnvelope(keptOnly(recreated.claims, kept + ALWAYS_KEPT.map { listOf(ClaimPathSegment.Key(it)) }))
 }
 
@@ -70,13 +70,13 @@ internal fun outcomeClaims(
 fun requestedClaimsOf(
     claims: JsonObject,
     requested: RequestedClaims,
-): JsonObject? = satisfiedPaths(claims, requested)?.let { keptOnly(claims, it) }
+): JsonObject? = satisfiedPaths(claims, requested, emptySet())?.let { keptOnly(claims, it) }
 
 private fun satisfiedPathsOrReject(
-    claims: JsonObject,
+    recreated: RecreatedClaims,
     requested: RequestedClaims,
 ): Set<ConcretePath> =
-    satisfiedPaths(claims, requested)
+    satisfiedPaths(recreated.claims, requested, recreated.withheldContainers)
         ?: reject(RejectionReason.QUERY_NOT_SATISFIED, "presentation does not disclose what was requested")
 
 /** [claims] cut down to [kept]: the root is never a kept path, as keeping it would keep everything. */
@@ -94,9 +94,12 @@ private fun withoutEnvelope(claims: JsonObject): JsonObject = JsonObject(claims.
  * The concrete paths of the requested claims that are satisfied, or null when the request
  * is not.
  *
- * A requested claim is satisfied when its path selects at least one element and, if it
- * names [RequestedClaim.values], at least one selected element equals one of them in type
- * and value (OpenID4VP 1.0 §6.3). Issuer plaintext satisfies a request as well as a
+ * A requested claim is satisfied when its path selects at least one element that answers
+ * and, if it names [RequestedClaim.values], at least one of those equals one of them in type
+ * and value (OpenID4VP 1.0 §6.3). A selected element answers unless it is an object or array
+ * with no primitive at any depth and, in its signed form, a digest at some depth that no
+ * disclosure matched ([withheldContainers]): the holder was asked for it and showed nothing
+ * of it. Issuer plaintext satisfies a request as well as a
  * disclosure does: the credential answers the question either way. Only the selected
  * elements that match `values` are kept — a claim present with another value is left out of
  * the outcome, so presence there always means the value is one of those asked for.
@@ -112,11 +115,15 @@ private fun withoutEnvelope(claims: JsonObject): JsonObject = JsonObject(claims.
 private fun satisfiedPaths(
     claims: JsonObject,
     requested: RequestedClaims,
+    withheldContainers: Set<ConcretePath>,
 ): Set<ConcretePath>? {
+    // Every container with a withheld digest at or beneath it.
+    val incomplete = withheldContainers + ancestorsOf(withheldContainers)
     val satisfied =
         requested.claims.map { claim ->
             val paths =
                 selectionOf(claims, claim.path)
+                    ?.filter { (path, element) -> path !in incomplete || holdsPrimitive(element) }
                     // JSON equality is type and value, as §6.3 asks: true is not "true", 1 is not "1".
                     ?.filter { (_, element) -> claim.values == null || claim.values.any { it == element } }
                     ?.map { (path, _) -> path }

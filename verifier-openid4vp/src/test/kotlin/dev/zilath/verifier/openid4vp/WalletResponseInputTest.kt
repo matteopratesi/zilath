@@ -23,13 +23,14 @@ import com.nimbusds.jose.JWEHeader
 import com.nimbusds.jose.JWEObject
 import com.nimbusds.jose.JWSAlgorithm
 import com.nimbusds.jose.JWSHeader
+import com.nimbusds.jose.JWSObject
 import com.nimbusds.jose.Payload
 import com.nimbusds.jose.crypto.ECDHEncrypter
 import com.nimbusds.jose.crypto.ECDSASigner
 import com.nimbusds.jose.jwk.Curve
 import com.nimbusds.jose.jwk.ECKey
 import com.nimbusds.jose.jwk.gen.ECKeyGenerator
-import com.nimbusds.jwt.JWTClaimsSet
+import com.nimbusds.jose.util.Base64URL
 import com.nimbusds.jwt.SignedJWT
 import dev.zilath.verifier.core.RejectionReason
 import dev.zilath.verifier.core.SdJwtVcCredentialVerifier
@@ -97,12 +98,67 @@ class WalletResponseInputTest : FlowTestSupport() {
     }
 
     @Test
-    fun `a signed-then-encrypted response is not read, which is why the RP never asks for one`() {
-        // authorization_signed_response_alg, which the production anchor's policy still lists,
-        // makes a JARM wallet sign its response and nest the JWS inside the JWE. The flow takes
-        // the JWE payload as the response object itself, and this is what it does with the
-        // nested form: the entity configuration therefore does not publish the parameter.
-        val started = startForPid()
+    fun `a signed-then-encrypted response is read, its payload being the response object`() {
+        // What a wallet honouring authorization_signed_response_alg sends: the JWS nested in
+        // the JWE. The key that signed it is one the relying party has never heard of.
+        val (started, response) = responseFor(startForPid())
+        val outcome = postEncrypted(started, signed(response)).outcome
+        assertThat(outcome).isInstanceOf(FlowOutcome.Verified::class.java)
+    }
+
+    @Test
+    fun `a signed response inside a signed response is malformed`() {
+        val (started, response) = responseFor(startForPid())
+        val twice = "${Base64URL.encode("""{"alg":"ES256"}""")}.${Base64URL.encode(signed(response))}.c2ln"
+        assertMalformed(postEncrypted(started, twice), "wallet response is not a JSON object")
+    }
+
+    @Test
+    fun `response JSON at the structural bounds is read, and past them it is malformed`() {
+        // Members a wallet does not send, added to a genuine response until it reaches a bound.
+        fun answeredWith(
+            padding: String,
+            sign: Boolean = false,
+        ): HandledResponse {
+            val (started, response) = responseFor(startForPid())
+            val padded = """${response.dropLast(1)},"padding":$padding}"""
+            return postEncrypted(started, if (sign) signed(padded) else padded)
+        }
+
+        // The response object is one level, and the padding goes inside it.
+        fun nested(levels: Int) = "[".repeat(levels) + "]".repeat(levels)
+
+        // Each element after the first adds one comma.
+        fun wide(elements: Int) = List(elements) { "0" }.joinToString(",", "[", "]")
+
+        for (accepted in listOf(nested(7), wide(480), "\"" + "{[:,".repeat(1_000) + "\\\"{\"")) {
+            assertThat(answeredWith(accepted).outcome).isInstanceOf(FlowOutcome.Verified::class.java)
+        }
+        for (refused in listOf(nested(8), wide(520), nested(100_000))) {
+            assertMalformed(answeredWith(refused), tooMuchStructure)
+        }
+        assertMalformed(answeredWith(nested(8), sign = true), tooMuchStructure)
+    }
+
+    @Test
+    fun `a plain vp_token and a JWE header are held to the same bounds`() {
+        val arf =
+            OpenId4VpVerificationFlow.withInMemoryStore(
+                config.copy(profile = ArfBaselineProfile),
+                SdJwtVcCredentialVerifier(),
+                clock,
+            )
+        val started = arf.start(PresentationRequest.forTestPid("urn:zilath:test:entitlement"))
+        val deep = DirectPostBody(mapOf("vp_token" to "[".repeat(9), "state" to started.id.value))
+        assertMalformed(arf.handleWalletResponse(started.id, deep), tooMuchStructure)
+
+        val header = Base64URL.encode("""{"alg":"ECDH-ES","x":${"[".repeat(9)}${"]".repeat(9)}}""")
+        val posted = DirectPostBody(mapOf("response" to "$header..a.b.c"))
+        assertMalformed(flow.handleWalletResponse(startForPid().id, posted), tooMuchStructure)
+    }
+
+    /** The response object a genuine wallet would encrypt for [started]. */
+    private fun responseFor(started: StartedTransaction): Pair<StartedTransaction, String> {
         val claims = SignedJWT.parse(checkNotNull(flow.requestJwtFor(started.id))).jwtClaimsSet
         val compact = TestVectors.vector(nonce = claims.getStringClaim("nonce"), audience = config.clientId)
         val response =
@@ -110,23 +166,33 @@ class WalletResponseInputTest : FlowTestSupport() {
                 put("vp_token", onePresentationForPid(compact))
                 put("state", claims.getStringClaim("state"))
             }
-        val walletKey = ECKeyGenerator(Curve.P_256).generate()
-        val signed = SignedJWT(JWSHeader(JWSAlgorithm.ES256), JWTClaimsSet.parse(response.toString()))
-        signed.sign(ECDSASigner(walletKey))
-        val jwe =
-            JWEObject(
-                JWEHeader.Builder(JWEAlgorithm.ECDH_ES, EncryptionMethod.A256GCM).contentType("JWT").build(),
-                Payload(signed),
-            )
-        jwe.encrypt(ECDHEncrypter(advertisedEncryptionKey(claims.getJSONObjectClaim("client_metadata")).toECKey()))
-        val outcome =
-            flow
-                .handleWalletResponse(
-                    started.id,
-                    DirectPostBody(mapOf("response" to jwe.serialize())),
-                ).outcome
-        assertThat((outcome as FlowOutcome.Rejected).reason).isEqualTo(RejectionReason.MALFORMED)
+        return started to response.toString()
     }
+
+    private fun signed(payload: String): String {
+        val jws = JWSObject(JWSHeader(JWSAlgorithm.ES256), Payload(payload))
+        jws.sign(ECDSASigner(ECKeyGenerator(Curve.P_256).generate()))
+        return jws.serialize()
+    }
+
+    private fun postEncrypted(
+        started: StartedTransaction,
+        plaintext: String,
+    ): HandledResponse {
+        val claims = SignedJWT.parse(checkNotNull(flow.requestJwtFor(started.id))).jwtClaimsSet
+        val jwe = JWEObject(JWEHeader(JWEAlgorithm.ECDH_ES, EncryptionMethod.A256GCM), Payload(plaintext))
+        jwe.encrypt(ECDHEncrypter(advertisedEncryptionKey(claims.getJSONObjectClaim("client_metadata")).toECKey()))
+        return flow.handleWalletResponse(started.id, DirectPostBody(mapOf("response" to jwe.serialize())))
+    }
+
+    private fun assertMalformed(
+        handled: HandledResponse,
+        detail: String,
+    ) {
+        assertThat(handled.outcome).isEqualTo(FlowOutcome.Rejected(RejectionReason.MALFORMED, detail))
+    }
+
+    private val tooMuchStructure = "wallet response JSON is too deep or has too many elements"
 
     @Test
     fun `a wallet POST prints its parameter names, never what was posted`() {

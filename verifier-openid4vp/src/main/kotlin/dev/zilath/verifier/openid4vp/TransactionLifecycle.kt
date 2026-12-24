@@ -30,9 +30,35 @@ internal class TransactionKind(
      * null for a flow whose responses are not encrypted.
      */
     val newResponseKey: (() -> ECKey)?,
+    /** The [flowDigestOf] of the flow, which ends the id of every transaction it opens. */
+    val digest: String,
     /** Whether a request is one the flow serves. No request may be served by two flows. */
     val serves: (PresentationRequest) -> Boolean,
 )
+
+/**
+ * What ends the id of a transaction, after its random part: the first 8 base64url characters
+ * of a SHA-256 of the flow's [clientId] and [responseUriBase], joined with the length of the
+ * first so that no two pairs read alike. By it a flow tells its own transactions from those
+ * another flow of the same kind keeps in the same store, on every node configured with the same
+ * two values. It is computed from public values and anyone can compute it: it is not a secret
+ * and authenticates nothing. Two flows with the same client id and response URI base get the
+ * same one and are not told apart.
+ */
+internal fun flowDigestOf(
+    clientId: String,
+    responseUriBase: String,
+): String = secretHashOf("${clientId.length}:$clientId$responseUriBase").take(FLOW_DIGEST_LENGTH)
+
+private const val FLOW_DIGEST_LENGTH = 8
+
+private const val TRANSACTION_ID_BYTES = 16
+
+/** The length of a generated id: [TRANSACTION_ID_BYTES] in base64url without padding, and the digest. */
+private const val GENERATED_ID_LENGTH = (TRANSACTION_ID_BYTES * 4 + 2) / 3 + FLOW_DIGEST_LENGTH
+
+private fun isBase64UrlChar(char: Char): Boolean =
+    char in 'A'..'Z' || char in 'a'..'z' || char in '0'..'9' || char == '-' || char == '_'
 
 /**
  * The life of a transaction, from [open] to the last read of its outcome: the nonce that is
@@ -63,7 +89,7 @@ internal class TransactionLifecycle(
         require(mode == FlowMode.CROSS_DEVICE || sameDeviceCallbackBase != null) {
             "same-device transactions need a callback"
         }
-        val id = TransactionId(randomToken(TRANSACTION_ID_BYTES))
+        val id = TransactionId(randomToken(TRANSACTION_ID_BYTES) + kind.digest)
         val nonce = randomToken(NONCE_BYTES)
         val pollToken = PollToken(randomToken(POLL_TOKEN_BYTES))
         val now = clock.instant()
@@ -230,11 +256,18 @@ internal class TransactionLifecycle(
     }
 
     /**
-     * Whether [transaction] is of this flow's [kind]. Every path asks, and one that is not is
-     * left exactly as it is and answered as unknown: two flows may share a store, and neither
-     * may spend the nonce of the other's transactions, end them or read them.
+     * Whether [transaction] is of this flow's [kind] and, when its id has the shape [open]
+     * generates, ends with this flow's digest. An id of any other shape is judged by its kind
+     * alone: a transaction opened before ids carried a digest is still served. Every path asks,
+     * and one that is not ours is left exactly as it is and answered as unknown: two flows may
+     * share a store, and neither may spend the nonce of the other's transactions, end them or
+     * read them, nor decide them under its own trust and status rules.
      */
-    private fun isOurs(transaction: Transaction): Boolean = kind.serves(transaction.request)
+    private fun isOurs(transaction: Transaction): Boolean {
+        val id = transaction.id.value
+        val generated = id.length == GENERATED_ID_LENGTH && id.all(::isBase64UrlChar)
+        return kind.serves(transaction.request) && (!generated || id.endsWith(kind.digest))
+    }
 
     private fun isOver(
         transaction: Transaction,
@@ -336,8 +369,6 @@ internal class TransactionLifecycle(
     }
 
     private companion object {
-        private const val TRANSACTION_ID_BYTES = 16
-
         /** 32 random bytes -> 43 base64url chars, above the 32-char minimum of the profile. */
         private const val NONCE_BYTES = 32
 

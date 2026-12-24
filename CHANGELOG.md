@@ -23,6 +23,84 @@ that can silently let something through.
   the constructor or `copy` must pass the new argument (`null`): the class has no Java
   overloads, so Kotlin's default does not reach Java. Nothing changes for anyone who does not
   verify an mdoc: the SD-JWT VC verifier ignores the field.
+- **A claims path for an SD-JWT VC may not contain an array index.** `PresentationRequest`, and a
+  `VerificationContext` without an `mdocBinding`, throw `IllegalArgumentException` for one. The
+  position was read in the array left after the elements the holder withheld had been removed:
+  a genuine holder disclosing only the element asked for was refused, and any holder could bring
+  another element to that position. Use `null`, which selects every element, and name the ones
+  you ask for in `values`.
+- **Transaction ids are 30 characters, not 22**: a `TransactionStore` that keeps them in a column
+  of fixed width must allow it. The last 8 are a digest of the flow's client id and response URI
+  base, so every node of a deployment must be configured with the same two, and changing either
+  makes the transactions open at that moment unknown.
+- `OpenId4VpController.requestObjectByPost` and `walletResponse` take the `HttpServletRequest`.
+  This concerns only code that calls or overrides them.
+- `FederationTrustEvaluator` has a last parameter, `maxEvaluationTime`, 30 seconds by default.
+  Kotlin sources compile as they did; Java sources have to pass it, and binaries do not link.
+
+### Security — what a stranger could make the network code do
+
+These are in 0.4.0 and 0.5.0, in `HttpDocumentFetcher` and in `HttpFederationFetcher` over it.
+Whoever can present a credential reaches them, before any signature of it is trusted: **an
+application that uses either fetcher should move to this release.**
+
+- **Names that do not resolve could keep every issuer out.** A lookup cannot be stopped, a fetcher
+  runs 16 at most, and names chosen by whoever presented a credential could hold them all: genuine
+  holders were then refused, or, with `offlineFallback`, trusted on the chain their credential
+  carries without a word from the federation. There is now one lookup at a time for a host, and
+  the hosts of the trust anchor and of chains that validated have room apart.
+- **A fetch could outlast its time limit without end.** The limit bounded the wait for each byte,
+  and a server that sent its TLS records a byte at a time, or stopped reading, held the thread for
+  as long as it liked. The socket is now closed when the time is over.
+- **A long URL could hold a processor.** Writing it in ASCII normalizes it, in a time that grows
+  with the square of its length for some sequences of characters. A URL over 8 KiB is now refused
+  before it is read.
+
+### Security — what counts as an outage of the federation
+
+With `offlineFallback`, off by default:
+
+- **What went wrong on this side no longer counts as an outage.** With all the lookups taken,
+  the thread interrupted or an error of the JVM, the chain the credential carries was used
+  although no superior had been asked. The issuer is now untrusted, unless another superior it
+  lists makes a valid chain.
+- **A credential key the issuer rotated out no longer comes back once its host has been seen.**
+  When that host does not answer, the latest configuration it served in a chain that validated
+  is used, until it expires, rather than the older configuration the credential carries. The
+  memory is the evaluator's, holds 64 issuers and starts empty. An issuer that changed its
+  federation key within the day has the credentials it issued before refused, while neither it
+  nor its superior answers.
+- A warning in the log names the entities that did not answer when an issuer is trusted this way.
+
+### Security — what the verifier now refuses
+
+- **A requested object or array whose content was all withheld no longer counts as an answer.**
+  A holder asked for `address` could present it with every member withheld: the claim was
+  there, as `{}`, and the request counted as satisfied. It now ends `QUERY_NOT_SATISFIED`, at
+  whatever depth the content was withheld; under a `null` in the path, the elements emptied
+  this way are left out of the claims. An object or array is an answer when it holds a value,
+  disclosed or in plaintext, or when the issuer signed it with nothing to disclose. One the
+  issuer signed empty and padded with decoy digests is refused as well: the two cannot be told
+  apart.
+- **Disclosures chained through each other's digests are bounded.** Each was measured on its
+  own, and a chain of them could exhaust the memory of the process once applied. It took a key
+  that the `TrustEvaluator` trusts for some credential type, whichever type was asked for. A
+  credential that would nest more than 32 levels is `MALFORMED`, before it is recreated. The
+  checks that need only the signed payload and the key binding now come before that step: a
+  presentation with two defects may be refused for the other one.
+- **The JSON of a wallet response is bounded before it is parsed**: 8 levels of nesting and 512
+  structural characters, for the protected header of the encrypted response too. Within the size
+  limit, a text made of brackets alone took many times its length in memory.
+- **A form the servlet container cannot read is answered with a fixed 400**, and its raw value
+  no longer reaches the log. The container's exception quotes it, line breaks included. A form
+  over the container's own size limit, which Tomcat answered with a 413, gets the same 400.
+
+### Security — flows that share a store
+
+- **A flow no longer completes a transaction another flow of the same kind opened.** With two
+  relying parties on one `TransactionStore`, either could verify the other's transaction under
+  its own trust and status rules. The id now tells them apart, except for two flows with the same
+  client id and response URI base.
 
 ### Security — what the verifier now keeps of a request with `claim_sets`
 
@@ -45,8 +123,10 @@ that can silently let something through.
 
 - **A verification that ends after its transaction has expired is answered `Expired` even when
   the store has already removed the transaction.** `handleWalletResponse` answers so when the
-  expired entry is still there; with a shared store that removes entries at their expiry and a
-  slow status list or trust evaluator, it returned `Verified` with the claims. `awaitOutcome`
+  expired entry is still there; with a store that had already removed it (a shared store that
+  removes entries at their expiry, or the default in-memory store once the verification had
+  outlasted the expiry by its minute of retention) and a slow status list or trust evaluator,
+  it returned `Verified` with the claims. `awaitOutcome`
   never read them, and the starter's endpoint answers the wallet with a status and no claims, so
   what this reached is an application that reads the outcome from the value
   `handleWalletResponse` returns.
@@ -58,16 +138,49 @@ that can silently let something through.
   an entry already swept, claims included, until the entry was removed: up to a minute and a half
   after the expiry instead of the documented 30 seconds. No read returned it.
 
+### Changed
+
+- **An issuer is trusted through any of its `authority_hints`, not only the first**: a superior
+  that does not answer, that the fetcher refuses to ask, that does not know it or through which the
+  chain does not validate gives way to the next.
+- **With `offlineFallback` the online resolution comes first**, so a credential issued before its
+  issuer changed superior is accepted.
+- **A trust evaluation starts no fetch after `maxEvaluationTime`** and makes 12 at most, or as many
+  as one walk of `maxChainLength` takes when that is more. It had no limit of its own. The default
+  leaves room for three hosts that each keep the library's fetcher waiting to the end; an issuer
+  behind more of them, the other superiors it lists included, is refused, where it was trusted
+  later.
+- **The anchor configuration that may close a `trust_chain` is held to its shape only**: nothing in
+  it is used, and checking its signature refused chains made before the anchor changed its key.
+- **The entity configuration publishes `authorization_signed_response_alg`** (`ES256`), and
+  `redirect_uris` for a cross-device-only relying party too, as an empty list: the production
+  anchor's policy marks both essential, and without them it refused the relying party. The
+  response endpoint now reads a response signed and then encrypted, which is what the first
+  parameter asks a wallet for. The signature is not verified, and nothing relies on it: the
+  response is bound by the key it is encrypted to, its `state` and the key binding inside it.
+  Version 0.5.0 cannot read such a response. Upgrade together every node that receives
+  responses, or serve the old entity configuration until the last one is upgraded: a signed
+  response that reaches a node of 0.5.0 is refused and its transaction spent.
+- **The starter moves to Spring Boot 4.1.4**, which manages Spring Framework 7.0.12 and Tomcat
+  11.0.30, past the advisories published since Spring Boot 4.1.1; its Gradle constraints on
+  Tomcat are gone. Those on Jackson stay, at 3.1.10: Spring Boot 4.1.4 manages 3.1.9, and
+  GHSA-qfgh-52x5-cx93, in `jackson-core`, is fixed in 3.1.10. **An application that takes its
+  versions from Spring Boot's dependency management has to move to 4.1.4 and raise Jackson
+  itself.** The other modules contain neither Tomcat nor Jackson.
+
 ### Added
 
-- `verifier-mdoc`, a new module for ISO/IEC 18013-5 mdoc verification, with Multipaz 0.103.0
-  as the one new dependency. `MdocCredentialVerifier` verifies a DeviceResponse with one
-  document, presented over OpenID4VP, and hands over the requested elements the issuer signed and
-  nothing else. `X509TrustAnchor` and `X509TrustEvaluator` are issuer trust by path validation to
-  a configured list of certificates, which holds a path to the path length and the name
-  constraints of the certificate it ends at. A document with a `status` is rejected, since no
-  status is checked for an mdoc yet. **Not released**: the module is not part of any published
-  version.
+- `UnusableUrlException` and `LookupSlotsTakenException`, both `IOException`s, for the two refusals
+  of `HttpDocumentFetcher` that say nothing about the server.
+- `verifier-mdoc`, a new module for ISO/IEC 18013-5 mdoc verification, with Multipaz 0.103.0 as
+  the one new dependency. `MdocCredentialVerifier` verifies a DeviceResponse with one document,
+  presented over OpenID4VP, and hands over the requested elements the issuer signed and nothing
+  else. `X509TrustAnchor` and `X509TrustEvaluator` are issuer trust by path validation to a
+  configured list of certificates, which holds a path to the path length and the name
+  constraints of the certificate it ends at. What a response may cost before its issuer is
+  trusted is bounded: 8 certificates, 32 levels of CBOR, 32 labels in a COSE header or key, no
+  array, map or tag as a map key. A document with a `status` is rejected, since no status is
+  checked for an mdoc yet. **Not released**: the module is not part of any published version.
 - `PresentationRequest` accepts a DCQL query for an mdoc (`mso_mdoc`), which it used to refuse.
   Such a query must have a `meta.doctype_value` and `claims`, each path a namespace and an
   element; `intent_to_retain: true` is refused. New: `credentialFormat()`, `expectedDocType()`,
@@ -105,8 +218,10 @@ public declarations added are marked `@InternalZilathApi`.
   ES512, PS256, PS384 and PS512, and reject the others. The library used to take whatever
   Nimbus verifies under a trusted key. **RS256, RS384 and RS512 signatures under an RSA key
   of 2048 bits or more were accepted and are now refused**. ES256K, EdDSA and the HMAC
-  algorithms needed keys the library already skipped, and `none` never verified; they are
-  refused by name now. The rule holds for every signature the library checks: the issuer
+  algorithms needed keys the library already skipped; they are refused by name now. `none`
+  never verified and is not refused by name: an issuer JWT that declares it is `MALFORMED`,
+  and a key binding JWT that declares it is `INVALID_KEY_BINDING`, after the `TrustEvaluator`
+  has been asked. The rule holds for every signature the library checks: the issuer
   JWT and the key binding JWT of a presentation (`INVALID_ISSUER_SIGNATURE` and
   `INVALID_KEY_BINDING`, the `detail` saying that the algorithm is not accepted), the status
   list token (`UNKNOWN`, as for any token that does not verify), and every entity statement
@@ -274,15 +389,17 @@ that started it, and the README gains a guide for Spring Security, tested by the
   `naming_constraints` (excluded wins), `allowed_entity_types` (§6.2).
 - **A trust chain has the shape §4 gives it.** Every statement after the leaf is a
   subordinate statement, the leaf's superior is one of its `authority_hints`, and
-  `metadata_policy`, `metadata_policy_crit` or `constraints` in an entity configuration make
-  the chain malformed. `[leaf, leaf, statement]` used to make the leaf its own superior. No
+  `metadata_policy`, `metadata_policy_crit` or `constraints` in the leaf's configuration, or
+  in an anchor's closing a provided chain, make the chain malformed (in a superior's
+  configuration fetched online they are ignored, never applied). `[leaf, leaf, statement]`
+  used to make the leaf its own superior. No
   entity appears twice in a chain (§17.1), and the online walk skips an authority hint it
   has already visited: a leaf that vouched for an entity of its own making, which vouched
   back, dropped the metadata the anchor's statement imposes. The leaf's configuration must
   verify with a key of its own `jwks` as well as with the one its superior attests, and the
   claims reserved to one kind of statement (`authority_hints`, `trust_marks` and the like
   for entity configurations, `source_endpoint` for subordinate statements) make the other
-  kind malformed.
+  kind malformed, a superior's configuration fetched online excepted.
 - **Each statement is verified only with the key its `kid` names**, and every attested key
   needs a unique `kid`.
 - **`crit` fails the chain**, the library understanding no extension, and an operator named
@@ -358,13 +475,14 @@ that started it, and the README gains a guide for Spring Security, tested by the
   detail reaches the starter's log bounded, on one line. The time to live is capped at one
   hour.
 - **The relying party's keys serve one purpose each**, under a `kid` of their own.
-- **The entity configuration meets the production anchor's policy for verifiers**: it
-  publishes `redirect_uris` (the same-device callback, when there is one), `vp_formats` and
+- **The entity configuration does not meet the whole of the production anchor's policy for
+  verifiers** (this entry used to say that it did). It publishes `redirect_uris` (the
+  same-device callback, when there is one), `vp_formats` and
   `authorization_encrypted_response_enc` alongside their current names, and `contacts`, now
   required. One parameter the policy marks essential, `authorization_signed_response_alg`,
   is left out on purpose: it would ask wallets to sign the response inside the JWE, a form
-  the flow does not read. A cross-device-only relying party, which has no redirect, leaves
-  out `redirect_uris` too, so it cannot satisfy that policy. The `trust_chain` of a request
+  this release's flow does not read. A cross-device-only relying party, which has no redirect,
+  leaves out `redirect_uris` too, so it cannot satisfy that policy. The `trust_chain` of a request
   object is never sent expired, and can come from a `TrustChainSource`.
 - **The starter** answers the wallet with the statuses IT-Wallet 1.4.6 §12.2.1.6.1
   tabulates, 403, 400 or 500, with a fixed description instead of the rejection reason; serves

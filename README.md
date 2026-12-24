@@ -50,7 +50,7 @@ Born for accessibility rights: letting a person with a disability prove an entit
 |---|---|
 | `verifier-core` | Pure JVM credential verification (SD-JWT VC). No framework; network I/O only through the fetcher you inject. |
 | `verifier-openid4vp` | Relying-party flows: transactions, request JWT, `direct_post`, replay protection. One for SD-JWT VC credentials, one for the EU Age Verification Profile. |
-| `verifier-mdoc` | Verification of ISO/IEC 18013-5 mdocs and X.509 issuer trust, on Multipaz. Only age verification needs it. Not published yet. |
+| `verifier-mdoc` | Verification of ISO/IEC 18013-5 mdocs, on Multipaz, and X.509 issuer trust. Only age verification needs it. |
 | `verifier-trust-itwallet` | OpenID Federation trust chain evaluation, `metadata_policy`. |
 | `verifier-spring-boot-starter` | Spring Boot auto-configuration and endpoints. |
 | `demo-checkout` | Demo app: fake event checkout unlocking a companion ticket. |
@@ -62,11 +62,14 @@ Boot application — it brings `verifier-openid4vp` and `verifier-core` with it 
 `verifier-trust-itwallet` beside it for OpenID Federation trust (`FederationTrustEvaluator`,
 `HttpFederationFetcher`), which the starter does not bring; or `verifier-core` alone to
 verify credentials with no framework, and no network I/O beyond the fetcher you give it.
+With the core alone, freshness and single use are yours: mint a random nonce for each request,
+accept it once, and pass `expectedVcts` and `requestedClaims`; or use a flow.
+[Age verification](#age-verification) needs `verifier-mdoc` as well.
 
 ```kotlin
 dependencies {
-    implementation("dev.zilath:verifier-spring-boot-starter:0.5.0")
-    implementation("dev.zilath:verifier-trust-itwallet:0.5.0")
+    implementation("dev.zilath:verifier-spring-boot-starter:0.6.0")
+    implementation("dev.zilath:verifier-trust-itwallet:0.6.0")
 }
 ```
 
@@ -77,6 +80,21 @@ versions, and the [changelog](CHANGELOG.md) calls out separately every change th
 what a verifier accepts or rejects — those are the ones that can quietly let something
 through.
 
+Coming from **0.5.0**: recompile. `VerificationContext` gained a tenth parameter, with a
+default: Kotlin sources that call its constructor or `copy` compile as they did, Java
+sources have to pass it, and binaries do not link. A request with `claim_sets` now gets
+back the claims of one combination, the first that is satisfied, and no longer every claim
+that was satisfied. For an outcome read around the expiry of its transaction, expect
+`Expired` where 0.5.0 could still hand out the claims. A claims path for an SD-JWT VC may
+no longer index an array: use `null`, and name the elements in `values`. A requested object
+or array with all its content withheld is now `QUERY_NOT_SATISFIED`.
+`FederationTrustEvaluator` tries the other superiors an issuer lists when one does not lead
+to the anchor, and starts no new fetch after 30 seconds, a new parameter. Transaction ids
+are 30 characters, for a `TransactionStore` that keeps them in a fixed width. The starter
+moves to Spring Boot 4.1.4 and raises Jackson to 3.1.10; an application built with Spring
+Boot's dependency management takes these versions from its own BOM, and has to do both
+itself. The changelog's 0.6.0 section has the details.
+
 Coming from **0.4.0**: no API change, but less verifies. A signature is checked only under
 ES256, ES384, ES512, PS256, PS384 or PS512, and an RSA key only from 3072 bits, as IT-Wallet
 1.4.7 asks (tests ATT-004 and ATT-006). An issuer, a wallet, a status list or a federation
@@ -85,14 +103,15 @@ an unlisted algorithm is `INVALID_ISSUER_SIGNATURE` or `INVALID_KEY_BINDING` eve
 issuer is untrusted, where 0.4.0 said `UNTRUSTED_ISSUER`. The starter also declares Gradle
 constraints that raise Tomcat and Jackson past their advisories; an application built with
 Spring Boot's dependency management takes these versions from its own BOM, and has to
-raise them itself. The changelog's 0.5.0 section has the details.
+raise them itself.
+The changelog's 0.5.0 section has the details.
 
 Coming from **0.3.0**: recompile — several constructors gained parameters with defaults,
 which keeps sources compiling but not binaries linking. An outcome is read with the
 `PollToken` that `start()` returns, `awaitOutcome(txId, pollToken)`: the transaction id
 alone reads nothing. `Verified.claims` is an allowlist, and issuer plaintext nobody asked
-for is no longer returned. A DCQL query without `meta.vct_values` is refused when the
-request is built, and every key of `TrustAnchorConfig` needs its `kid`. The changelog's
+for is no longer returned. A DCQL query for an SD-JWT VC without `meta.vct_values` is refused
+when the request is built, and every key of `TrustAnchorConfig` needs its `kid`. The changelog's
 0.4.0 section lists the rest, under *Breaking* and *Changed*.
 
 Coming from **0.2.0**: `Verified.claims` no longer carries the issuer envelope. `iat`, `exp`,
@@ -108,31 +127,42 @@ or the link a same-device user was sent, has it. It lets a wallet post a respons
 reads an outcome. `awaitOutcome(txId, pollToken)` does, with the `PollToken` that `start()`
 returned to the checkout alone or, same-device, the one `consumeResponseCode` hands the
 user-agent that came back with the response code. Keep the token in a server-side session
-or an HttpOnly cookie, never in a URL or a log.
+or an HttpOnly cookie, never in a URL or a log. `consumeResponseCode` asks for nothing the
+redirect URL does not carry: before calling it, check that the returning browser holds the
+session that started the transaction, and otherwise leave the code unspent.
 
 `FlowOutcome.Verified` means that the issuer is trusted — under a federation, for the
-credential type presented — and that type is the one requested; that the signature, the
-key binding and the validity window check out; that the credential is not revoked, when it
+credential type presented — and that type is the one requested; that the signature, the key
+binding and the validity window check out; that the credential is not revoked, when it
 carries a status reference; and that the claims the query asked for are present (all of
 them, or one combination its `claim_sets` allows), each equal to one of its `values` when
-the query names any. A presentation that falls short is rejected, `QUERY_NOT_SATISFIED`.
-Without `values`, judging the value is the application's job: a card disclosing
-`constant_attendance_allowance: false` is verified, and is not an entitlement — the demo
-checks the value itself.
+the query names any. A presentation that falls short is rejected, `QUERY_NOT_SATISFIED`. A
+query for an object or an array is answered when it holds a value, disclosed or in
+plaintext, or when the issuer signed it with nothing to disclose; it promises nothing about
+which members, so name every member you depend on. Without `values`, judging the value is
+the application's job: a card disclosing `constant_attendance_allowance: false` is verified,
+and is not an entitlement — the demo checks the value itself.
 
-`Verified.claims` holds the requested claims that are present, plus `iss` and `vct`; for a
-query without `claims`, what the holder disclosed, plus `iss` and `vct`. Nothing else: not
+For an SD-JWT VC, `Verified.claims` holds the requested claims that are present (when the query
+has `claim_sets`, those of the first combination satisfied), plus `iss` and `vct`; for a query
+without `claims`, what the holder disclosed, plus `iss` and `vct`. Nothing else: not
 what a wallet disclosed beyond the request, not an issuer's plaintext claim nobody asked for,
 never the issuer envelope (`iat`, `exp`, `cnf`, `status` and the rest).
 
 ### Age verification
 
-`AgeVerificationFlow` asks a wallet whether its holder is over 18, and for nothing else, under
-the EU Age Verification Profile: the request travels whole in an `av://` link, unsigned, and
-the wallet posts back an mdoc, which `verifier-mdoc` verifies. **It is on `main` and in no
-release yet.** The tests replay a response from one wallet, the test app of the Danish AltID,
-which gave it on 2026-12-18 to a request of the same shape (what that does not show:
-[SECURITY.md](SECURITY.md#production-readiness)).
+`AgeVerificationFlow` asks a wallet for a Proof of Age under the EU Age Verification Profile;
+with the request below, whether its holder is over 18, and nothing else. The request travels
+whole in an `av://` link, unsigned, and the wallet posts back an mdoc, which `verifier-mdoc`
+verifies. One wallet has answered it so far, the test app of the Danish AltID (what that does
+not show: [SECURITY.md](SECURITY.md#production-readiness)).
+
+```kotlin
+dependencies {
+    implementation("dev.zilath:verifier-openid4vp:0.6.0") // the starter brings it
+    implementation("dev.zilath:verifier-mdoc:0.6.0")
+}
+```
 
 ```kotlin
 val issuers = X509TrustAnchor.fromPem(issuerPem, docTypes = setOf("eu.europa.ec.av.1"))
@@ -164,11 +194,19 @@ to `flow.handleWalletResponse(TransactionId(id), DirectPostBody(form))`. Answer 
 JSON: 200 and `{}` for `Verified`, whatever the age, and for `WalletErrorAcknowledged`; for
 anything else 400, with a sentence for the user that is always the same, never the `detail`. The
 checkout reads the outcome with `awaitOutcome(started.id, started.pollToken)`.
+`handleWalletResponse` blocks the calling thread until the verification is done, its network
+fetches included where there are any (for SD-JWT VC, trust and status, each bounded by the
+fetcher's total timeout, 10 s by default with `HttpDocumentFetcher`): call it on a thread that
+may block, never on an event loop.
 
 - **Whom to trust.** Zilath ships no trust list. For AltID the guide "Technical Integration:
   AltID" prints the issuer certificates, one for its test environment and one for production
   (Table 13), and asks verifiers to be ready for more than one: `fromPem` takes several. Pin
-  those certificates, not the public CA above the production one, which certifies others too.
+  the certificate of the environment the deployment serves: in production the production signer
+  alone, with its successor beside it during a renewal, never the test one, whose attestations
+  are of test identities. Pin the signer, not the public CA above the production one, which
+  certifies others too: every certificate in the text `fromPem` reads becomes an anchor, so a
+  file with the signer's chain trusts that CA as well.
 - **Which app answers.** `av://` is not reserved to anyone, so any app on the phone may take the
   link. `authorizationEndpoint` puts the app link of one wallet in its place.
 - **Beside the Spring Boot starter**, declare the flow with `@Bean(defaultCandidate = false)` and
@@ -184,8 +222,9 @@ in [SECURITY.md](SECURITY.md#boundaries-the-library-does-not-defend).
 
 ### Revocation
 
-A credential that carries a `status` reference is checked by the application's
-`StatusChecker`; one without it is not revocable, and the checker is never called for it.
+An SD-JWT VC that carries a `status` reference is checked by the application's
+`StatusChecker`; one without it is not revocable, and the checker is never called for it. An
+mdoc that carries a `status` is rejected, without asking the checker.
 The library's checker for Token Status Lists is `OAuthStatusListChecker`, and the only piece
 it needs from the application is a `StatusListFetcher`, the network access: declare a
 `StatusListFetcher` bean and no `StatusChecker`, and the starter configures an
@@ -194,12 +233,17 @@ enforce on its own — timeouts, response size, redirects, private address range
 [SECURITY.md](SECURITY.md) and [docs/privacy-by-design.md](docs/privacy-by-design.md) §5.
 `HttpDocumentFetcher` enforces all of it over the JDK's sockets and TLS, connecting only
 to the addresses it checked — through no proxy, as SECURITY.md says; `HttpFederationFetcher`
-does the same for a `FederationTrustEvaluator`:
+does the same for a `FederationTrustEvaluator`. Keep one evaluator for the life of the
+application, and give the status lists a fetcher of their own:
 
 ```kotlin
 @Bean
 fun statusListFetcher(): StatusListFetcher = HttpDocumentFetcher()
 ```
+
+`HttpDocumentFetcher` refuses a response over 1 MiB, and that bounds a status list before the
+checker's own cap (16 MiB inflated) does: for a list that travels larger, raise it with
+`HttpDocumentFetcher(maxResponseBytes = ...)`, or every lookup in it ends `UNKNOWN`.
 
 **A `StatusChecker` that always answers `VALID` switches revocation off.** It is only ever
 called for a credential that carries a status reference, so a constant `VALID` is the wrong
@@ -260,10 +304,11 @@ Requires JDK 21 (a Gradle toolchain will pick it up).
 A fake event checkout that unlocks a companion ticket by presenting the test PID from a
 wallet, with the PagoPA conformance tool acting as the wallet.
 
-**Node >= 22.13 is required** (or any Node 23+) — the tool imports `node:sqlite`, which
-became available unflagged in 22.13, and on a runtime without it the tool hangs rather than
-failing cleanly. With `nvm`: `source ~/.nvm/nvm.sh && nvm use 22`, then run the steps below
-from that same shell. The script checks this for you before doing anything else.
+**Node 22.13 or later is required** (on the 23 line, 23.4 or later) — the tool imports
+`node:sqlite`, which became available unflagged in those releases, and on a runtime without it
+the tool hangs rather than failing cleanly. With `nvm`: `source ~/.nvm/nvm.sh && nvm use 22`,
+then run the steps below from that same shell. The script checks this for you before doing
+anything else.
 
 1. Generate a self-signed RP certificate (the wallet requires the `x509_hash` scheme):
 
@@ -316,7 +361,7 @@ from that same shell. The script checks this for you before doing anything else.
 5. Once a presentation is verified, the page turns into a nominative companion ticket; the
    "ricevuta di verifica" link is the signed receipt a venue would keep — outcome, the
    venue's entitlement verdict and the time, never a document or a claim value. The demo
-   signs it from the ticket page, once its entitlement rule has been applied.
+   signs it when the ticket or the receipt page is opened, after its own rule has been applied.
 
    The demo pages answer only the browser that started the transaction, which holds its
    session cookie: open the ticket and the receipt there. With the tool's 1.2.1 release the

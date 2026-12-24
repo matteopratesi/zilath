@@ -39,7 +39,7 @@ internal fun validateChain(
     val statements = parseChain(chain, rules)
     val leaf = statements.first()
     val subordinates = subordinateStatementsOf(statements, expectedIssuer, rules.anchor)
-    verifyTopDown(statements, rules)
+    verifyTopDown(listOf(leaf) + subordinates, rules)
     checkPathAndNamingConstraints(subordinates)
     // metadata_policy: superiors constrain the leaf metadata. The immediate
     // superior's statement metadata overrides the leaf's first, the entity types the
@@ -56,13 +56,10 @@ internal fun validateChain(
 }
 
 /**
- * Checks every statement's validity window and signature from the anchor down. Each
- * statement attests the federation keys of the entity below it, which verify the next.
- *
- * The anchor's own entity configuration, when it closes the chain, is verified with the
- * configured keys and so is the anchor's statement below it (§4: the out-of-band keys
- * verify both) — the keys the configuration publishes about itself never replace the ones
- * the integrator configured.
+ * Checks every statement's validity window and signature from the anchor down, [statements]
+ * being the leaf's configuration and the subordinate ones. The anchor's is verified with the
+ * configured keys (§4: obtained out-of-band), and each attests the federation keys of the
+ * entity below it, which verify the next.
  */
 private fun verifyTopDown(
     statements: List<EntityStatement>,
@@ -73,7 +70,7 @@ private fun verifyTopDown(
     for (index in statements.indices.reversed()) {
         val statement = statements[index]
         checkValidityWindow(statement, now)
-        if (index > 0 && statement.issuer != statement.subject) checkLifetime(statement, rules.maxStatementLifetime)
+        if (index > 0) checkLifetime(statement, rules.maxStatementLifetime)
         requireAcceptedAlgorithm(statement, "the statement at chain position $index")
         if (!verifiesWithAny(statement.jwt, listOf(keyNamedBy(statement, trustedKeys)))) {
             trustFail("the signature of the statement at chain position $index does not verify")
@@ -81,8 +78,7 @@ private fun verifyTopDown(
         // Each statement attests the keys of the entity below it. One that carries none
         // used to inherit its superior's, which means a subordinate with an absent, empty
         // or malformed jwks silently kept the chain going under keys it never held. §3.2
-        // requires the claim of every statement, the anchor's own configuration included,
-        // although what that one publishes is not used.
+        // requires the claim of every statement.
         val attested =
             statement.federationJwks.ifEmpty {
                 trustFail("the statement at chain position $index carries no federation keys")
@@ -92,7 +88,7 @@ private fun verifyTopDown(
         if (index == 0 && !verifiesWithAny(statement.jwt, listOf(keyNamedBy(statement, attested)))) {
             trustFail("the signature of the statement at chain position 0 does not verify")
         }
-        if (index == 0 || statement.issuer != statement.subject) trustedKeys = attested
+        trustedKeys = attested
     }
 }
 
@@ -149,10 +145,16 @@ private fun checkValidityWindow(
     if (now.plus(CLOCK_SKEW).isBefore(statement.issuedAt)) {
         trustFail("an entity statement is not yet valid")
     }
-    if (!now.minus(CLOCK_SKEW).isBefore(statement.expiresAt)) {
+    if (isExpired(statement, now)) {
         trustFail("an entity statement is expired")
     }
 }
+
+/** Whether [statement] is past its `exp`, with the same minute of tolerance. */
+internal fun isExpired(
+    statement: EntityStatement,
+    now: Instant,
+): Boolean = !now.minus(CLOCK_SKEW).isBefore(statement.expiresAt)
 
 /**
  * IT-Wallet 1.4.6 §6.11.1: a revocation must propagate within 24 hours, so a trust chain

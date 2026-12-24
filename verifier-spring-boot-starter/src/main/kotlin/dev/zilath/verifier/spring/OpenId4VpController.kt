@@ -24,21 +24,27 @@ import dev.zilath.verifier.openid4vp.FlowOutcome
 import dev.zilath.verifier.openid4vp.HandledResponse
 import dev.zilath.verifier.openid4vp.TransactionId
 import dev.zilath.verifier.openid4vp.VerificationFlow
+import jakarta.servlet.http.HttpServletRequest
 import org.springframework.http.CacheControl
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
-import org.springframework.util.MultiValueMap
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
-import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 
 /**
  * The wallet-facing endpoints of the IT-Wallet flow: the request object, by GET or by POST,
  * and the wallet's response.
+ *
+ * The two POST handlers read the form from the request themselves. A container that cannot
+ * decode one throws an exception quoting the raw value, line breaks and all: left to Spring's
+ * argument binding it was logged by the container, whoever had posted it. Here it is answered
+ * with a fixed 400 `invalid_request` and logged as one fixed phrase. This covers what this class
+ * reads: an application's filter, or anything else that reads the parameters earlier, meets
+ * the same exception on its own.
  */
 @RestController
 class OpenId4VpController(
@@ -73,16 +79,21 @@ class OpenId4VpController(
     @PostMapping("/openid4vp/request/{txId}", consumes = [MediaType.APPLICATION_FORM_URLENCODED_VALUE])
     fun requestObjectByPost(
         @PathVariable txId: String,
-        @RequestParam(name = "wallet_metadata", required = false) walletMetadata: String?,
-        @RequestParam(name = "wallet_nonce", required = false) walletNonce: String?,
-    ): ResponseEntity<*> =
-        when {
+        request: HttpServletRequest,
+    ): ResponseEntity<*> {
+        val parameters =
+            parametersOf(request) ?: return errorAnswer(HttpStatus.BAD_REQUEST, INVALID_REQUEST, UNREADABLE)
+        // Several values of one name are one, joined by commas, as Spring binds a String.
+        val walletMetadata = parameters["wallet_metadata"]?.joinToString(",")
+        val walletNonce = parameters["wallet_nonce"]?.joinToString(",")
+        return when {
             (walletMetadata?.length ?: 0) > MAX_WALLET_METADATA_LENGTH ->
                 errorAnswer(HttpStatus.BAD_REQUEST, INVALID_REQUEST, "wallet_metadata is too large")
             (walletNonce?.length ?: 0) > VerificationFlow.MAX_WALLET_NONCE_LENGTH ->
                 errorAnswer(HttpStatus.BAD_REQUEST, INVALID_REQUEST, "wallet_nonce is too long")
             else -> requestObjectAnswer(flow.requestJwtFor(TransactionId(txId), walletNonce))
         }
+    }
 
     /**
      * The request object, or the answer IT-Wallet 1.4.6 §12.2.1.3.1 gives when there is none
@@ -113,9 +124,13 @@ class OpenId4VpController(
     @PostMapping("/openid4vp/response/{txId}", consumes = [MediaType.APPLICATION_FORM_URLENCODED_VALUE])
     fun walletResponse(
         @PathVariable txId: String,
-        @RequestParam parameters: MultiValueMap<String, String>,
+        request: HttpServletRequest,
     ): ResponseEntity<Map<String, String>> {
-        val handled = flow.handleWalletResponse(TransactionId(txId), DirectPostBody(parameters.toSingleValueMap()))
+        val parameters =
+            parametersOf(request) ?: return errorAnswer(HttpStatus.BAD_REQUEST, INVALID_REQUEST, UNREADABLE)
+        // Of several values of one name, the first.
+        val body = DirectPostBody(parameters.mapValues { (_, values) -> values.first() })
+        val handled = flow.handleWalletResponse(TransactionId(txId), body)
         return when (val outcome = handled.outcome) {
             is FlowOutcome.Verified -> json(HttpStatus.OK, ackBody(handled))
             is FlowOutcome.WalletErrorAcknowledged -> {
@@ -156,8 +171,9 @@ class OpenId4VpController(
      * reaches the log: the wallet's `error`, and a rejection's `detail`, which a
      * [dev.zilath.verifier.core.TrustEvaluator] or a [dev.zilath.verifier.core.CredentialVerifier]
      * of the application's may write from the presentation. Both go through the library's one
-     * rule for text it did not write, so that an unauthenticated caller can neither forge log
-     * lines nor flood the file. The fourth internal review found the detail logged raw, and
+     * rule for text it did not write, so that what this controller logs can neither forge a line
+     * nor grow past the bound; what the container and Spring log about a request they refuse
+     * before it is theirs to decide. The fourth internal review found the detail logged raw, and
      * the error bounded by a second copy of that rule.
      */
     @OptIn(InternalZilathApi::class)
@@ -179,7 +195,7 @@ class OpenId4VpController(
     ): ResponseEntity<Map<String, String>> = uncached(status).contentType(MediaType.APPLICATION_JSON).body(body)
 
     /**
-     * Every answer of both endpoints is meant for one wallet, once, and two of them carry
+     * Every answer this controller gives is meant for one wallet, once, and two of them carry
      * secrets: the request object its nonce and `state`, the same-device acknowledgement the
      * single-use response code. `no-store` keeps them out of any cache between the wallet and
      * the relying party (RFC 9111 §5.2.2.5) — a cache with no rule for these paths would
@@ -218,6 +234,7 @@ class OpenId4VpController(
         private const val NOT_PROCESSED = "the wallet response could not be processed"
         private const val UNKNOWN_TRANSACTION = "unknown transaction"
         private const val NOT_AVAILABLE = "request object not available"
+        private const val UNREADABLE = "the request parameters cannot be read"
 
         /**
          * Room for any wallet's metadata (OpenID4VP 1.0 §10: formats, algorithms, a key set)
@@ -225,5 +242,15 @@ class OpenId4VpController(
          */
         private const val MAX_WALLET_METADATA_LENGTH = 64 * 1024
         private val logger = org.slf4j.LoggerFactory.getLogger(OpenId4VpController::class.java)
+
+        /** The query and form parameters, or null when the container cannot read them. */
+        private fun parametersOf(request: HttpServletRequest): Map<String, Array<String>>? =
+            try {
+                request.parameterMap
+            } catch (ignored: RuntimeException) {
+                // Not the exception: its message is the value the container could not read.
+                logger.warn("wallet request whose parameters cannot be read, or are over the container's form limits")
+                null
+            }
     }
 }

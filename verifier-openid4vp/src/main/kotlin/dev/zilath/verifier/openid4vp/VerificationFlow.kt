@@ -85,6 +85,11 @@ interface VerificationFlow {
     /**
      * Handles the wallet's `direct_post` submission for [txId] and records the outcome.
      *
+     * The call blocks the calling thread until the verification is done, the trust and status
+     * fetches included where there are any (each bounded by its fetcher, by default 10 s a
+     * fetch with `HttpDocumentFetcher`): call it on a thread that may block, never on an
+     * event loop.
+     *
      * Terminal and single-use: the transaction's nonce is consumed here, so a replayed body
      * yields [RejectionReason.REPLAY] rather than a second success.
      *
@@ -143,8 +148,14 @@ interface VerificationFlow {
      * caller that presented the right code for the right transaction, and null for everyone
      * after (WP_094). The token replaces the one [start] returned, which stops reading
      * anything. Hand it to the user-agent that presented the code (an HttpOnly cookie), and
-     * to nobody else. A code belonging to another transaction is NEVER consumed — presenting
-     * it elsewhere must not burn it.
+     * to nobody else.
+     *
+     * Nothing is asked for beyond what the redirect URL carries. Before calling this, check
+     * that the returning browser holds the session that started the transaction, and otherwise
+     * leave the code unspent: the URL alone would read the outcome.
+     *
+     * A code belonging to another transaction is NEVER consumed — presenting it elsewhere
+     * must not burn it.
      */
     fun consumeResponseCode(
         txId: TransactionId,
@@ -241,9 +252,12 @@ data class PollToken(
  * type, which is a non-empty `vct_values` or, for an mdoc, a `doctype_value`,
  * `credential_sets`, `multiple: true`, `trusted_authorities`,
  * `require_cryptographic_holder_binding: false`, or `claims`/`claim_sets` that do not follow
- * OpenID4VP 1.0 §6 and §7. For an mdoc also: no `claims`, a path that is not a namespace and an
- * element, or `intent_to_retain: true`: this library does not ask on behalf of an application
- * that keeps the values. Before the fourth internal review such a query passed
+ * OpenID4VP 1.0 §6 and §7. For an SD-JWT VC also a path with an integer component: the
+ * position of an array element in what the holder discloses is not its position in what the
+ * issuer signed, so ask with `null` and name the elements in `values`. For an mdoc also: no
+ * `claims`, a path that is not a namespace and an element, or `intent_to_retain: true`: this
+ * library does not ask on behalf of an application that keeps the values. Before the fourth
+ * internal review such a query passed
  * [VerificationFlow.start], reached the wallet inside the signed request, and then failed
  * every response as an internal error; a query asking for two credentials verified one and
  * ignored the other; and one without `vct_values` switched the credential type check off.
@@ -261,7 +275,11 @@ data class PresentationRequest(
     private val docType: String? = if (format == MSO_MDOC) docTypeOf(credentialQuery) else null
     private val vctValues: Set<String> = if (docType == null) vctValuesOf(credentialQuery) else emptySet()
     private val claims: RequestedClaims? =
-        if (docType == null) requestedClaimsOf(credentialQuery) else requestedElementsOf(credentialQuery)
+        if (docType == null) {
+            requestedClaimsOf(credentialQuery)?.also(::requireNoArrayIndex)
+        } else {
+            requestedElementsOf(credentialQuery)
+        }
 
     /** The `format` of the credential query: `dc+sd-jwt`, `vc+sd-jwt` or `mso_mdoc`. */
     fun credentialFormat(): String = format
@@ -297,6 +315,10 @@ data class PresentationRequest(
          * DCQL query for a single SD-JWT VC type: [claimPaths] are top-level claim names
          * (nested paths can be expressed with the full [PresentationRequest] constructor).
          * No claim paths means no `claims` member: DCQL does not allow an empty array.
+         *
+         * A claim that is an object or an array is answered when it holds a value, disclosed or in
+         * plaintext, or when the issuer signed it with nothing to disclose: it promises nothing about
+         * which members. Name every member you depend on, as a nested path.
          */
         fun forVct(
             vct: String,
@@ -453,10 +475,11 @@ sealed interface FlowOutcome {
 
     /**
      * The presentation was verified. [claims] holds the requested claims that are present
-     * (for a query without `claims`, what the holder disclosed), plus `iss` and `vct` for an
-     * SD-JWT VC, and nothing else of the issuer envelope — the credential itself is already
-     * gone by the time this is returned. It says that the presentation is genuine, never that
-     * a value is the one the application needs.
+     * (with `claim_sets`, those of the first combination satisfied; for a query without
+     * `claims`, what the holder disclosed), plus `iss` and `vct` for an SD-JWT VC, and nothing
+     * else of the issuer envelope — the credential itself is already gone by the time this is
+     * returned. It says that the presentation is genuine, never that a value is the one the
+     * application needs.
      */
     data class Verified(
         val claims: DisclosedClaims,

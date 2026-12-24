@@ -213,11 +213,11 @@ object RpEntityConfiguration {
                     "application_type" to "web",
                     "client_id" to entityId,
                     "client_name" to federation.organizationName,
-                    // Published as the endpoint BASES while actual URIs append the
-                    // transaction id (and, for the redirect, the response code): whether
-                    // wallets match these lists exactly or by prefix is only observable
-                    // against a real federation — tracked with the onboarding work
-                    // (docs/note-divergenze.md, gap 2).
+                    // These lists, and redirect_uris, hold BASES: every URI actually sent
+                    // appends the transaction id (and, for the redirect, the response code).
+                    // A wallet comparing them by equality would refuse this relying party;
+                    // one comparing by prefix accepts it. Neither has been observed against
+                    // a real federation: see the known gaps in docs/note-divergenze.md.
                     "request_uris" to listOf(config.endpoints.requestUriBase),
                     "response_uris" to listOf(config.endpoints.responseUriBase),
                     "vp_formats_supported" to verifierFormats(),
@@ -227,14 +227,10 @@ object RpEntityConfiguration {
                     "authorization_encrypted_response_alg" to RESPONSE_ENCRYPTION_ALG,
                     "authorization_encrypted_response_enc" to RESPONSE_ENCRYPTION_ENC,
                     "encrypted_response_enc_values_supported" to ACCEPTED_RESPONSE_ENCS,
-                    // Not `authorization_signed_response_alg`, although the same policy marks
-                    // it essential: under JARM it asks the wallet to SIGN the response and
-                    // nest the JWS in the JWE, a form this flow does not read (it takes the
-                    // JWE payload as the response object) — publishing it would turn every
-                    // wallet that honours it into a denied holder. A recorded divergence, the
-                    // one essential parameter a same-device RP leaves out; a cross-device-only
-                    // RP leaves out `redirect_uris` too (see redirectUrisOf).
-                    //
+                    // Essential in the same policy, as a string. Under JARM it asks the wallet
+                    // to sign the response and nest the JWS in the JWE: the response endpoint
+                    // reads that form as well as a plain response object.
+                    "authorization_signed_response_alg" to SIGNED_RESPONSE_ALG,
                     // The static encryption key only when the RP accepts it: publishing a key the
                     // response endpoint then refuses would deny every wallet that used it. The
                     // request object publishes each transaction's own key instead.
@@ -262,13 +258,14 @@ object RpEntityConfiguration {
      * Before the fourth internal review it was never published, so a wallet applying the rule
      * refused to send the holder back.
      *
-     * Only the same-device callback base is published: a cross-device-only RP has no redirect,
-     * and publishes none. The production anchor's policy marks `redirect_uris` essential, so
-     * such an RP cannot satisfy it; a URI nobody serves would satisfy the letter of the policy
-     * and attest a redirect that does not exist, so none is invented.
+     * Only the same-device callback base is published. A cross-device-only RP has no redirect
+     * and publishes an empty list: the production anchor's policy marks `redirect_uris`
+     * essential, so the parameter is there, and it attests no redirect, since none exists.
      */
     private fun redirectUrisOf(config: RelyingPartyConfiguration): Map<String, Any> =
-        config.endpoints.sameDeviceCallbackBase?.let { mapOf("redirect_uris" to listOf(it)) } ?: emptyMap()
+        mapOf("redirect_uris" to listOfNotNull(config.endpoints.sameDeviceCallbackBase))
+
+    private const val SIGNED_RESPONSE_ALG = "ES256"
 
     private fun verifierFormats(): Map<String, Any> =
         mapOf(

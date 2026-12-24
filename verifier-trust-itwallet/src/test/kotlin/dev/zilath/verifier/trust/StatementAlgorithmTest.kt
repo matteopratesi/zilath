@@ -102,13 +102,12 @@ class StatementAlgorithmTest {
     }
 
     @Test
-    fun `a closing anchor configuration is held to the list too`() {
+    fun `a closing anchor configuration is not held to the list, as no signature of it is checked`() {
         val offline = listOf(leafConfiguration(JWSAlgorithm.PS256), anchorStatementAboutLeaf(JWSAlgorithm.PS256))
-        assertThat(trustedKeyIds(decide(offline + anchorConfiguration(JWSAlgorithm.PS256)))).containsExactly(issuerKid)
-        unlisted.forEach {
-            assertThat(untrustedReason(decide(offline + anchorConfiguration(it))))
+        (listed + unlisted).forEach {
+            assertThat(trustedKeyIds(decide(offline + anchorConfiguration(it))))
                 .`as`(it.name)
-                .isEqualTo("the statement at chain position 2 is signed with an algorithm that is not accepted")
+                .containsExactly(issuerKid)
         }
     }
 

@@ -17,7 +17,6 @@
 package dev.zilath.verifier.openid4vp
 
 import dev.zilath.verifier.core.RejectionReason
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -56,9 +55,9 @@ internal fun plainResponseOf(body: DirectPostBody): JsonObject {
     // shape, the presentation itself. Anything that does not parse as a JSON structure
     // is the latter: kotlinx reads an unquoted token as a NON-string primitive, which
     // must not stand in for the presentation string.
+    checkResponseJsonShape(vpToken)
     val parsedVpToken =
-        runCatching { Json.parseToJsonElement(vpToken) }
-            .getOrNull()
+        jsonOrNull(vpToken)
             ?.takeIf { it is JsonObject || it is JsonArray }
             ?: JsonPrimitive(vpToken)
     return buildJsonObject {

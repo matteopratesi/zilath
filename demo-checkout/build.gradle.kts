@@ -24,6 +24,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines.core)
     // Nimbus needs BouncyCastle to parse PEM key material (demo-only dependency).
     runtimeOnly(libs.bcpkix)
+    // The statement of the production trust anchor, whose metadata policy the RP metadata is held to.
+    testImplementation(testFixtures(project(":verifier-core")))
     testImplementation(libs.spring.boot.starter.test)
     testImplementation(libs.spring.boot.starter.webmvc.test)
     testImplementation(libs.junit.jupiter)

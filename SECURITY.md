@@ -41,8 +41,7 @@ back.
 ## Scope
 
 The library modules are in scope: `verifier-core`, `verifier-openid4vp`,
-`verifier-trust-itwallet`, `verifier-spring-boot-starter`, and `verifier-mdoc`, which is not
-in a release yet.
+`verifier-trust-itwallet`, `verifier-spring-boot-starter` and `verifier-mdoc`.
 
 `demo-checkout` is a demonstration application, **not** production software, and is
 explicitly out of scope. Findings there are still welcome as ordinary issues. What it does
@@ -55,17 +54,20 @@ and does not do, so that nobody copies it for more than it is:
   same-device callback `/demo/cb` answer for it only the browser holding it, as the example
   implementation of IT-Wallet 1.4.7 §12.2.1.7 does. Every transaction id the pages
   interpolate is HTML-escaped, and a path variable outside the transaction id alphabet is
-  answered 404 before the flow is asked.
+  refused before the flow is asked: 404, or 401 from `/demo/cb` and the status `unknown` from
+  `/demo/status`.
 - The conformance endpoints are separate. A transaction started through
   `/conformance/start` is not registered with the demo pages; after its same-device return
   the callback hands the returning user-agent the token that reads the outcome.
-- The receipt is signed from the ticket page, once the demo's entitlement rule has been
-  applied to the disclosed claims, and records that verdict.
+- The receipt is signed when the ticket or the receipt page is first opened after the
+  transaction has ended, and records the demo's verdict. Only the simulated disability card has
+  an entitlement rule: with the default PID every verified credential is entitled.
 - Revocation is checked as in a deployment: the starter's `OAuthStatusListChecker`, on a
-  `StatusListFetcher` that reaches the same destinations as the federation fetcher. Under
-  `ZILATH_INSECURE_TLS` that is loopback addresses only, by any name that resolves to them
-  alone: the conformance tool's `credential-issuer.wct.example.org` does, once the hosts
-  entry its README asks for is in place.
+  `StatusListFetcher` that reaches the same addresses as the federation fetcher. Under
+  `ZILATH_INSECURE_TLS` that is loopback only: the federation fetcher also insists on a loopback
+  name, the status list one takes any name that resolves to loopback alone, as the conformance
+  tool's `credential-issuer.wct.example.org` does, once the hosts entry its README asks for is
+  in place.
 - Trust on first use of the anchor's keys (`ZILATH_TRUST_ANCHOR_TOFU`) and disabled TLS
   checks (`ZILATH_INSECURE_TLS`) exist for the conformance tool's local, ephemeral anchor,
   and for nothing else.
@@ -92,6 +94,13 @@ are not bugs; a report about them will be closed with a pointer here.
    name lookup, and response size are bounded — or write one of your own that does. They
    use none of the JVM's proxy settings: a deployment that must reach the internet through
    a proxy needs a fetcher of its own, and then the proxy's rules are the boundary.
+   A lookup cannot be stopped, so a fetcher runs at most 16 at a time for names that come from
+   documents nobody has verified; the hosts of the trust anchor have room of their own, and so
+   have those of chains that validated, the last 64, for as long as the chain they were on is
+   valid. While strangers' names hold the 16, any other issuer is refused, never trusted on the
+   chain it carries: one never seen, or not seen for longer than its chain lasts. A fetcher that
+   wraps `HttpFederationFetcher` gets no such room, and the status lists should have an
+   `HttpDocumentFetcher` of their own.
 2. **Transaction identifiers are public; poll tokens are not.** A transaction id is in the
    QR code, in `state`, in the request and response URIs and in the same-device link:
    anyone who sees the checkout's screen has it. It authorises posting to the OpenID4VP
@@ -103,23 +112,53 @@ are not bugs; a report about them will be closed with a pointer here.
    user-agent that came back; a wrong token reads `Unknown`, as a transaction that does not
    exist would. The flow keeps only the token's hash. Where the token lives — a server-side
    session, an HttpOnly cookie, never a URL or a log — and which browser a checkout page
-   answers are the application's to decide.
+   answers are the application's to decide. So is the same-device return:
+   `consumeResponseCode` asks for nothing the redirect URL does not carry, so before calling
+   it check that the returning browser holds the session that started the transaction, and
+   otherwise leave the code unspent.
 3. **The default transaction store is in-memory** and single-process. It is not durable and
    not shared across nodes, and by default it holds at most 10,000 transactions: `start()`
    allocates one for whoever reaches the page that calls it, so rate-limit that page or bind
-   it to a session. A clustered deployment needs its own `TransactionStore` — the starter
+   it to a session. A response to a transaction can cost outbound fetches too: with
+   `FederationTrustEvaluator`, the documents of a trust chain, fetched before the issuer's
+   signature is checked, and, for a presentation that passes the checks before it, a status
+   list; the library caches neither. A clustered deployment needs its own `TransactionStore` — the starter
    uses the application's bean when there is one — with the properties listed in that
-   interface's documentation.
+   interface's documentation. Give a store one flow of each kind: two flows with the same
+   client id and response URI base are not told apart, and either completes the other's
+   transactions under its own trust and status rules. The digest that ends a transaction id
+   is made of public values and authenticates nothing.
 4. **Trust anchors are yours to configure.** The library verifies chains against the anchor
-   keys you give it. It has no opinion about which federation deserves that trust. Within
+   keys you give it, and never updates them from what the anchor publishes: when the anchor
+   announces a new key, add it beside the old one before the anchor starts signing with it,
+   and remove the old one only once the anchor has dropped it, or every credential under the
+   anchor is refused. It has no opinion about which federation deserves that trust. Within
    the federation, an issuer is trusted for the credential types its metadata lists in
    `credential_configurations_supported`, after its superiors' `metadata_policy`. Trust
    marks are not checked, so a member in any role that lists a type in its own
-   configuration is trusted for it, unless a superior's policy removes it. A `trust_chain`
-   carried by a credential is refreshed online, so that a statement the superior has
-   withdrawn counts as a revocation; with `offlineFallback = true`, a statement that cannot
-   be fetched is taken from the chain, and a withdrawal is missed for as long as the
-   superior that withdrew it cannot be reached.
+   configuration is trusted for it, unless a superior's policy removes it. A superior's
+   metadata, policy or withdrawal binds an entity only on chains through that superior's
+   statement: another member allowed to have subordinates can vouch for the same entity,
+   unless the anchor's `max_path_length` or `allowed_entity_types` on every member prevents
+   it (where all your issuers sit directly under the anchor, `maxChainLength = 2` does too).
+   A `trust_chain` carried by a credential is refreshed online, so that a statement the
+   superior has withdrawn counts as a revocation. With `offlineFallback = true`, and only when
+   the federation could not be reached, each superior on the carried chain is asked, and the
+   carried copy stands in for one that does not answer: a withdrawal is missed for as long as
+   the superior that withdrew it cannot be reached. Only a 404 or a 410 says that a document is
+   withdrawn: any other status counts as no answer. The issuer's own configuration is taken
+   from the credential too, up to its `exp` (a year away for the production issuer), so a
+   credential key the issuer has rotated out counts while its host is down. Once that host has
+   answered in a chain that validated, the evaluator uses what it served instead, until that
+   expires; this memory belongs to the evaluator, holds 64 issuers and starts empty, so keep
+   one for the life of the application. A warning in the log names the entities that did not
+   answer. An interrupt or a spent `maxEvaluationTime` is not an outage: the issuer is
+   untrusted. Nor is a refused lookup: another superior is tried, never the carried chain.
+   After an issuer changes its federation key, an outage of both it and its superior leaves its
+   earlier credentials untrusted until the superior answers. With `offlineFallback`,
+   `maxEvaluationTime` must leave room for one timeout of the fetcher for each host that does
+   not answer, those of the other superiors listed along the chain included: the default covers
+   an issuer under one intermediate with no other superior.
 5. **An age verification is about whoever answered, who may not be your customer.** First, what
    it says of them is in the claim and not in the outcome: `Verified` means that the document
    is genuine and answers this request, `age_over_18` may be `false`, and the application must let
@@ -134,10 +173,14 @@ are not bugs; a report about them will be closed with a pointer here.
 6. **X.509 issuer trust is the list you configure, and nothing on it is checked for
    revocation.** `X509TrustEvaluator` asks no CRL and no OCSP responder: to stop trusting a
    signer, take it off the list. A CA on the list vouches for everyone it certifies, a web
-   server included, since nothing in the certificates tells a document signer from one. Where
-   the signer's certificate comes from a public CA, as AltID's production one does, put the
-   signer's own certificate on the list. `verifier-mdoc` checks no status of the document
-   either: one that carries a `status` is rejected.
+   server included, since the library does not look at the extended key usage: AltID's test
+   certificate names none of a document signer. Where an issuer's CA marks its document
+   signers (for an mDL, `1.0.18013.5.1.2`), a `TrustEvaluator` of your own can require it.
+   Where the signer's certificate comes from a public CA, as AltID's production one does, put
+   the signer's own certificate on the list. Keep a test environment's certificate off a
+   production list: with it, whoever can get an attestation from that environment passes.
+   `verifier-mdoc` checks no status of the document either: one that carries a `status` is
+   rejected.
 7. **An mdoc is held to the instant of your clock.** There is no tolerance: a server whose clock
    is behind refuses a document that has just become valid, and one that is ahead refuses the
    last moments of another. Keep it synchronised.
@@ -146,6 +189,10 @@ are not bugs; a report about them will be closed with a pointer here.
    transaction can write that line. Set `org.multipaz.util.Logger.logPrinter` to send it elsewhere,
    and never set the `MULTIPAZ_DEBUG` environment variable in production: with it, the malformed
    item is logged as well.
+
+9. **What reads a request before the starter's controllers logs it as it decides.** The two POST
+   endpoints keep a form the container cannot decode out of the log. A filter of the application
+   that reads the parameters first meets the container's exception, which quotes the raw value.
 
 ## Production readiness
 
@@ -183,16 +230,30 @@ verified from one end to the other against the production federation documents a
   Such a card is rejected (`MALFORMED`, "issuer JWT header exceeds the parser limit"). The
   test's card carries no chain, which is resolved online.
 
+**An issuer that changes its key turns its earlier cards away.** A credential, or a status list
+token, verifies only with a key in the issuer's current resolved `jwks`: historical keys are not
+read, so once the issuer drops a key, every card signed under it is refused.
+
+**A relying party with an `openid_federation:` client id publishes its URIs as bases.** The
+`request_uris`, `response_uris` and `redirect_uris` it attests are the configured bases, and
+what it sends appends the transaction id: a wallet that compares them for equality would refuse
+it. Which comparison a wallet makes has not been observed.
+
+**An object or array the issuer signed empty and padded with decoy digests is refused** when the
+query names it (`QUERY_NOT_SATISFIED`): it cannot be told from one whose content was withheld.
+
 **Age verification has met one wallet, in its test environment.** The response the tests replay
 was made by the app "AltID StableTest", build 1.3.0, on 2026-12-18, and
 `verifier-mdoc/src/test/kotlin/dev/zilath/verifier/mdoc/AgeVerificationFlowEndToEndTest.kt`
-passes it through the flow and the verifier. That does not show:
+passes it through the flow and the verifier. That response answered a request of the same shape
+made by a trial server. On 2026-12-23 the same app answered two links that `AgeVerificationFlow`
+wrote, one under `av://` and one under the app's own link, and both answers were `Verified`; that
+was a trial by hand, which no test repeats. None of this shows:
 
 - **AltID in production.** Its issuer certificate is another one, issued by a public CA where
   the test one is self-signed. No attestation signed under it has been through the library.
-- **any other wallet.** The other responses in the tests are built by the tests.
-- **an answer to a link this flow wrote.** The captured response answered a request of the same
-  shape, made by a trial server.
+- **any other wallet.** The other responses in the tests are built by the tests, except the
+  example in AltID's guide, which does not verify.
 
 ## Cryptographic review
 
@@ -251,8 +312,7 @@ the real federation rather than against fixtures written by the same hands as th
 
 The reports themselves are working notes and are not published. **None of the four was
 independent**: the same person wrote the code and audited it, which catches slips and
-cannot catch blind spots. The fourth, like the ones before it, was conducted with model
-assistance.
+cannot catch blind spots.
 
 `verifier-mdoc` and `AgeVerificationFlow` came after the fourth review, and none of the four
 covers them.

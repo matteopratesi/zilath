@@ -43,10 +43,13 @@ internal typealias ConcretePath = List<ClaimPathSegment>
  * The claims of a verified SD-JWT with its selective disclosures resolved, and which of
  * their paths the holder revealed: a path is in [disclosedPaths] when a disclosure put it
  * there, itself or through one of its ancestors. Every other path is issuer plaintext.
+ * [withheldContainers] are the objects and arrays among them that hold a digest no
+ * disclosure matched ([SignedClaims.withheldContainers]).
  */
 internal class RecreatedClaims(
     val claims: JsonObject,
     val disclosedPaths: Set<ConcretePath>,
+    val withheldContainers: Set<ConcretePath>,
 )
 
 /**
@@ -72,7 +75,10 @@ internal fun checkDisclosureNames(disclosures: List<Disclosure>) {
 }
 
 /**
- * Resolves the disclosures of [sdJwt], and records which paths they revealed.
+ * Resolves the disclosures of [sdJwt], whose signed form is [signed], and records which
+ * paths they revealed. The caller has bounded the depth ([checkRecreatedDepth]): the library
+ * copies the whole path for every claim it recreates, which a chain of disclosures turns
+ * into memory with the square of its length.
  *
  * Wrapped because the library throws on shapes a trusted issuer can still sign: `_sd` that
  * is not an array, a disclosure whose name collides with a plaintext claim, an array
@@ -80,22 +86,35 @@ internal fun checkDisclosureNames(disclosures: List<Disclosure>) {
  * only when the pipeline itself breaks; before the fourth internal review these
  * exceptions escaped it. The library's message is not carried over: see [rejectionOf].
  */
-internal fun recreateClaimsOf(sdJwt: SdJwt<SignedJWT>): RecreatedClaims {
+internal fun recreateClaimsOf(
+    sdJwt: SdJwt<SignedJWT>,
+    signed: SignedClaims,
+): RecreatedClaims {
     val (claims, disclosuresPerPath) =
-        runCatching { with(NimbusSdJwtOps) { sdJwt.recreateClaimsAndDisclosuresPerClaim() } }
-            .getOrElse {
-                reject(
-                    RejectionReason.DISCLOSURE_TAMPERED,
-                    "disclosures cannot be applied to the credential",
-                )
-            }
+        try {
+            with(NimbusSdJwtOps) { sdJwt.recreateClaimsAndDisclosuresPerClaim() }
+        } catch (ignored: Exception) {
+            reject(RejectionReason.DISCLOSURE_TAMPERED, "disclosures cannot be applied to the credential")
+        }
     val disclosed =
         disclosuresPerPath
             .filterValues { it.isNotEmpty() }
             .keys
             .map { path -> path.value.map(::segmentOf) }
             .toSet()
-    return RecreatedClaims(claims, disclosed)
+    return RecreatedClaims(claims, disclosed, signed.withheldContainers())
+}
+
+/**
+ * Refuses, before anything is recreated, a credential that would nest more than
+ * [MAX_RECREATED_DEPTH] levels: each disclosure is measured on its own by
+ * [checkPresentationLimits], and disclosures chained through each other's digests add up.
+ * Real claims nest three to six levels.
+ */
+internal fun checkRecreatedDepth(signed: SignedClaims) {
+    if (signed.recreatedDepth() > MAX_RECREATED_DEPTH) {
+        reject(RejectionReason.MALFORMED, "the disclosed credential is nested too deeply")
+    }
 }
 
 /**
@@ -117,10 +136,23 @@ internal fun checkEnvelopeIsPlaintext(recreated: RecreatedClaims) {
         recreated.disclosedPaths.any { path ->
             (path.firstOrNull() as? ClaimPathSegment.Key)?.name in PLAINTEXT_ONLY_CLAIMS
         }
-    if (disclosedEnvelope) {
-        reject(RejectionReason.MALFORMED, "a claim that must be in plaintext is selectively disclosed")
+    if (disclosedEnvelope) rejectDisclosedEnvelope()
+}
+
+/**
+ * The part of [checkEnvelopeIsPlaintext] that needs nothing recreated: a top-level envelope
+ * claim that only a disclosure provides. It runs before the checks that read the envelope
+ * from the signed payload, which would otherwise report such a claim as merely absent. A
+ * disclosure that collides with a plaintext claim is left to [recreateClaimsOf].
+ */
+internal fun checkEnvelopeNotDisclosed(signed: SignedClaims) {
+    if (signed.disclosedTopLevelNames().any { it in PLAINTEXT_ONLY_CLAIMS && it !in signed.payload }) {
+        rejectDisclosedEnvelope()
     }
 }
+
+private fun rejectDisclosedEnvelope(): Nothing =
+    reject(RejectionReason.MALFORMED, "a claim that must be in plaintext is selectively disclosed")
 
 private fun segmentOf(element: ClaimPathElement): ClaimPathSegment =
     when (element) {
@@ -128,6 +160,9 @@ private fun segmentOf(element: ClaimPathElement): ClaimPathSegment =
         is ClaimPathElement.ArrayElement -> ClaimPathSegment.Index(element.index)
         ClaimPathElement.AllArrayElements -> ClaimPathSegment.AllElements
     }
+
+/** The deepest a recreated credential may nest, the payload itself counting as 1. */
+internal const val MAX_RECREATED_DEPTH = 32
 
 private val RESERVED_CLAIM_NAMES = setOf("_sd", "...")
 

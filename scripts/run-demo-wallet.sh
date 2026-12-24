@@ -28,7 +28,7 @@ esac
 command -v node >/dev/null 2>&1 || { echo "node not found: the conformance tool needs Node >= 22.13" >&2; exit 1; }
 if ! node -e 'require("node:sqlite")' >/dev/null 2>&1; then
     echo "This Node cannot load node:sqlite, which the conformance tool needs." >&2
-    echo "Installed: $(node --version). Required: >= 22.13 (or >= 23)." >&2
+    echo "Installed: $(node --version). Required: >= 22.13 (on the 23 line, >= 23.4)." >&2
     echo "With nvm:  source ~/.nvm/nvm.sh && nvm use 22" >&2
     echo "then run this script again from the same shell." >&2
     exit 1

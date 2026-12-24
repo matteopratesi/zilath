@@ -89,10 +89,11 @@ sealed interface TrustDecision {
      * pass it on as the `detail` of [VerificationResult.Rejected], so it travels with the
      * result and is logged. On the way it is cut to 200 characters and its control
      * characters and line separators are replaced — no evaluator can forge log lines or
-     * flood a log through it — but nothing else is changed. The Spring endpoint keeps it
-     * server-side and returns only the reason code, but any other caller holding a
-     * [VerificationResult] can read it. Make it a fixed phrase: never a value taken from the
-     * credential or from a fetched document, which were written by someone else.
+     * flood a log through it — but nothing else is changed. The Spring endpoint keeps this
+     * text and the reason code server-side, in the log, and answers the wallet with one
+     * fixed phrase per status; any other caller holding a [VerificationResult] can read it.
+     * Make it a fixed phrase: never a value taken from the credential or from a fetched
+     * document, which were written by someone else.
      */
     data class Untrusted(
         val reason: String? = null,

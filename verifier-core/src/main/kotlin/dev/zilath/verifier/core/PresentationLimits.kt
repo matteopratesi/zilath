@@ -28,6 +28,12 @@ package dev.zilath.verifier.core
  * through Nimbus, which bounds nesting; the disclosures go through kotlinx.serialization,
  * which does not.
  *
+ * [maxDisclosureDepth] bounds one disclosure, which is what the parser reads. Disclosures
+ * that hold each other's digests nest further than any one of them once applied: the
+ * verifier separately refuses a credential that would nest more than 32 levels once
+ * recreated, the payload counting as 1. That bound is not configurable, so a
+ * [maxDisclosureDepth] above it has no effect on what is accepted.
+ *
  * The defaults are far above any real credential. A disability card discloses eight claims
  * and a PID a few dozen at most; the largest single thing a credential carries is its
  * portrait, tens of kilobytes; real claims nest three to six levels (an address, a list of

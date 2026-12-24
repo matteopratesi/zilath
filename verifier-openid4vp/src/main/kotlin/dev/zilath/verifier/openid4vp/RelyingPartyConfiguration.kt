@@ -34,9 +34,8 @@ data class RpEndpoints(
     /**
      * Where the same-device flow brings the user back (`?response_code=...` is
      * appended), and the `redirect_uris` the federation entity configuration attests. Null
-     * when the RP offers the cross-device flow only — and then the entity configuration has
-     * no `redirect_uris`, which the production IT-Wallet anchor's policy marks essential: a
-     * cross-device-only RP cannot satisfy that policy, and none is invented for it.
+     * when the RP offers the cross-device flow only — and then the entity configuration
+     * publishes an empty `redirect_uris`.
      */
     val sameDeviceCallbackBase: String? = null,
     /**
@@ -213,12 +212,11 @@ data class RelyingPartyConfiguration(
         val MAX_TIME_TO_LIVE: Duration = Duration.ofHours(1)
 
         /**
-         * 1 MiB. Not the "few KiB" an SD-JWT VC with a key binding usually weighs: an
-         * issuer may put its trust chain in the credential header — the real IT-Wallet
-         * disability card issuer's entity configuration alone is 39 668 bytes, 48 KB with
-         * the anchor's statement — and a disclosed portrait adds tens of KB more, each
-         * base64url-encoded again inside the response JWE: a few hundred KB can be genuine,
-         * and refusing a genuine holder's response for its size would be the worse failure.
+         * 1 MiB. Not the "few KiB" an SD-JWT VC with a key binding usually weighs: a disclosed
+         * portrait adds tens of KB, base64url-encoded again inside the response JWE, and
+         * refusing a genuine holder's response for its size would be the worse failure.
+         * Whatever this limit says, an issuer JWT header, embedded `trust_chain` included, is
+         * refused over 20,000 decoded characters (SECURITY.md, Production readiness).
          */
         const val DEFAULT_MAX_WALLET_RESPONSE_LENGTH: Int = 1024 * 1024
     }

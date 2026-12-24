@@ -48,7 +48,35 @@ internal open class TrustFailure(
  * offline-fallback mode may answer with the copy of that document the credential's chain
  * carries — an answer that says no, including "no such statement", is never papered over.
  */
-internal class FederationUnreachable(
+internal open class FederationUnreachable(
+    message: String,
+) : TrustFailure(message)
+
+/**
+ * The trust anchor's own configuration could not be fetched. Every chain ends there, so no
+ * other superior is worth asking.
+ */
+internal class AnchorUnreachable(
+    message: String,
+) : FederationUnreachable(message)
+
+/**
+ * The fetcher refused to ask: it had no name lookup left to make, or it does not dereference that
+ * URL. Another superior may make good for it, as for any dead end, but never a carried document:
+ * a stranger can hold every lookup, and would have an issuer trusted whose superior was there to
+ * say no. So when no path makes a valid chain it counts before a [FederationUnreachable].
+ */
+internal class NotAsked(
+    message: String,
+) : TrustFailure(message)
+
+/**
+ * Ends the evaluation where it is: neither another superior nor a carried document makes good
+ * for it. The time or the fetches allowed are spent or the thread was interrupted, and nothing
+ * more can be asked; or it is the anchor's own configuration, on which every chain depends, that
+ * the fetcher refuses to ask for, or that is missing or not genuine.
+ */
+internal class EvaluationOver(
     message: String,
 ) : TrustFailure(message)
 
@@ -191,6 +219,14 @@ internal val DEFAULT_MAX_STATEMENT_LIFETIME: Duration = Duration.ofHours(MAX_STA
 private const val MAX_STATEMENT_LIFETIME_HOURS = 24L
 
 /**
+ * Three times what the library's fetcher takes at most for one document: an outage in which the
+ * leaf, one intermediate and the anchor do not answer.
+ */
+internal val DEFAULT_MAX_EVALUATION_TIME: Duration = Duration.ofSeconds(MAX_EVALUATION_SECONDS)
+
+private const val MAX_EVALUATION_SECONDS = 30L
+
+/**
  * A provided chain whose shape has been checked, ends at the configured anchor and passes
  * through no entity twice — no signature, no fetch yet: the leaf's configuration and the
  * subordinate statements, the leaf's superior's first. A chain that fails here is refused
@@ -210,6 +246,7 @@ internal class ChainRules(
     val clock: Clock,
     val maxChainLength: Int = DEFAULT_MAX_CHAIN_LENGTH,
     val maxStatementLifetime: Duration = DEFAULT_MAX_STATEMENT_LIFETIME,
+    val maxEvaluationTime: Duration = DEFAULT_MAX_EVALUATION_TIME,
 )
 
 /** Tolerance for a federation peer's clock differing from ours. */

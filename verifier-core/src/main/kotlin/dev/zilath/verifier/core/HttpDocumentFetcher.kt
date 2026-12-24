@@ -17,19 +17,9 @@
 package dev.zilath.verifier.core
 
 import java.io.IOException
-import java.io.InterruptedIOException
 import java.net.InetAddress
 import java.net.URI
-import java.net.http.HttpTimeoutException
 import java.time.Duration
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.SynchronousQueue
-import java.util.concurrent.ThreadFactory
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocketFactory
 
@@ -50,18 +40,24 @@ import javax.net.ssl.SSLSocketFactory
  * connection (DNS rebinding) has nothing to change. Over https the TLS session is still opened
  * for the name — its SNI, and the certificate verified against it.
  *
- * The request is one HTTP/1.1 GET of at most 8 KiB, and no redirect is followed: a redirect is
- * a failure. The connection must be made within [connectTimeout], and the whole fetch — the
- * name lookup, the connection, the response — must complete within [totalTimeout]; a body
- * longer than [maxResponseBytes] is refused as it arrives, before it is held whole. Only a 200 is a
- * document: 404 and 410 throw [DocumentNotFoundException], the server's answer that there is
- * no such document, and anything else throws an [IOException], as does a response this
+ * The request is one HTTP/1.1 GET of at most 8 KiB, and no redirect is followed: a redirect is a
+ * failure. A URL longer than that is refused before anything is done with it. Each address of
+ * the host is given [connectTimeout] to accept, one after the other, and the whole fetch — the
+ * name lookup, the connections, the TLS handshake, the response — must complete within
+ * [totalTimeout]: when that is over the socket is closed under whatever the fetch is waiting
+ * for, so a server that sends a byte now and then, or stops reading, holds it no longer. A body
+ * longer than [maxResponseBytes] is refused as it arrives, before it is held whole. Only a 200
+ * is a document: 404 and 410 throw [DocumentNotFoundException], the server's answer that there
+ * is no such document, and anything else throws an [IOException], as does a response this
  * fetcher would have to guess how to read.
  *
  * A lookup is not stopped when its fetch gives up on it: one that does not answer keeps its
- * thread until the resolver returns, whatever the fetch's deadline. So each fetcher runs at most
- * [MAX_CONCURRENT_LOOKUPS] of them at once, and a fetch that finds them all taken is refused
- * rather than queued behind lookups that have outlived their fetches.
+ * thread until the resolver returns, whatever the fetch's deadline. So there is one lookup at a
+ * time for a host, shared by the fetches that need it, and each fetcher runs at most
+ * [MAX_CONCURRENT_LOOKUPS] of them at once: a fetch that finds them all taken is refused with
+ * [LookupSlotsTakenException] rather than queued behind lookups that have outlived their
+ * fetches. Whoever presents a credential chooses the names in it and can take them all, so the
+ * hosts a `FederationTrustEvaluator` depends on do not share them: see [keepRoomFor].
  *
  * It connects directly and uses none of the JVM's proxy settings: a deployment that must
  * reach the internet through a proxy needs a fetcher of its own, and then the proxy's rules
@@ -118,24 +114,23 @@ class HttpDocumentFetcher internal constructor(
 
     private val tls: SSLSocketFactory = (sslContext ?: SSLContext.getDefault()).socketFactory
 
-    private val lookups =
-        ThreadPoolExecutor(
-            0,
-            MAX_CONCURRENT_LOOKUPS,
-            LOOKUP_THREAD_IDLE_SECONDS,
-            TimeUnit.SECONDS,
-            SynchronousQueue(),
-            ThreadFactory { task -> Thread(task, "zilath-name-lookup").apply { isDaemon = true } },
-        )
+    private val lookups = NameLookups(resolve)
 
     /**
      * The body served at [uri], decoded as UTF-8. Throws [DocumentNotFoundException] on a 404
      * or a 410, and an [IOException] on any other failure — a refused destination among them.
+     * Two of those are refusals that say nothing about the server, and have a type of their
+     * own: [UnusableUrlException] and [LookupSlotsTakenException].
      */
     @OptIn(InternalZilathApi::class)
     override fun fetch(uri: String): String {
+        // Before anything reads the URL: writing it in ASCII, as the request does, normalizes it,
+        // and the time that takes grows with the square of a run of combining marks. The ASCII
+        // form is never shorter than the URL, so no request that fits is refused here.
+        if (uri.length > MAX_REQUEST_BYTES) throw requestTooLong()
         val deadline = FetchDeadline(totalTimeout)
-        val target = usableHttpsUriOrNull(uri) ?: throw IOException("refused: not a URL this fetcher dereferences")
+        val target =
+            usableHttpsUriOrNull(uri) ?: throw UnusableUrlException("refused: not a URL this fetcher dereferences")
         val pinned = PinnedTarget(target, acceptedAddresses(target, deadline))
         val response = pinnedGet(pinned, tls, connectTimeout, deadline, maxResponseBytes)
         return when (val status = response.status) {
@@ -145,32 +140,44 @@ class HttpDocumentFetcher internal constructor(
         }
     }
 
+    /**
+     * Looks up the hosts a trust evaluator depends on apart from the names strangers choose,
+     * so that these cannot use up the lookups those need: the hosts of [anchorId] and
+     * [anchorFetchEndpoint], the anchor's fetch endpoint once it is known, for good; and those
+     * of [memberUrls], from a chain that has validated up to the anchor, for as long as
+     * [validFor]. An anchor's host always has a lookup of its own, which the members' cannot
+     * take. Of the members' hosts, the 64 named last are kept.
+     *
+     * Only for URLs from a validated chain: a host named here before that would let whoever
+     * presents a credential into the part of the lookups kept from them.
+     */
+    @InternalZilathApi
+    fun keepRoomFor(
+        anchorId: String,
+        anchorFetchEndpoint: String?,
+        memberUrls: Collection<String>,
+        validFor: Duration,
+    ) {
+        val anchorHost = hostOf(anchorId) ?: return
+        lookups.keepRoomForAnchor(anchorHost, anchorFetchEndpoint?.let(::hostOf))
+        lookups.keepRoomForMembers(memberUrls.mapNotNull(::hostOf), validFor)
+    }
+
+    @OptIn(InternalZilathApi::class)
+    private fun hostOf(url: String): String? = usableHttpsUriOrNull(url)?.let(::lookupNameOf)
+
     /** The addresses [target]'s host resolves to, once every one of them may be reached. */
     @OptIn(InternalZilathApi::class)
     private fun acceptedAddresses(
         target: URI,
         deadline: FetchDeadline,
     ): List<InetAddress> {
-        val host = target.host.removeSurrounding("[", "]")
-        val addresses = lookUp(host, deadline)
+        val host = lookupNameOf(target)
+        val addresses = lookups.addressesOf(host, deadline)
         if (addresses.isEmpty() || !addresses.all { isReachableDestination(it, destinations) }) {
             throw IOException("refused: ${boundedPrintable(host)} resolves to an address this fetcher does not reach")
         }
         return addresses
-    }
-
-    /** The addresses [host] resolves to, looked up on [lookups] and within [deadline]. */
-    private fun lookUp(
-        host: String,
-        deadline: FetchDeadline,
-    ): List<InetAddress> {
-        val lookup =
-            try {
-                CompletableFuture.supplyAsync({ resolve(host) }, lookups)
-            } catch (busy: RejectedExecutionException) {
-                throw IOException("refused: $MAX_CONCURRENT_LOOKUPS name lookups already in progress", busy)
-            }
-        return awaitWithin(lookup, deadline.remaining(), "the name lookup")
     }
 
     companion object {
@@ -182,15 +189,17 @@ class HttpDocumentFetcher internal constructor(
 
         /**
          * One mebibyte. The production IT-Wallet federation documents in the test fixtures,
-         * as served on 2026-09-24, run from 4 to 40 KB; a status list travels compressed, and
-         * one bit per credential for a million credentials is 125 KB before compression.
+         * as served on 2026-09-24, run from 4 to 40 KB. A status list travels compressed, in a
+         * token about 16/9 of its compressed size: raise this for an issuer whose list is
+         * larger, since [OAuthStatusListChecker] accepts up to 16 MiB once decompressed.
          */
         const val DEFAULT_MAX_RESPONSE_BYTES: Int = 1 shl 20
 
-        /** How many name lookups one fetcher runs at once; see the class documentation. */
+        /**
+         * How many name lookups one fetcher runs at once, not counting those of the hosts a trust
+         * evaluator depends on; see the class documentation.
+         */
         const val MAX_CONCURRENT_LOOKUPS: Int = 16
-
-        private const val LOOKUP_THREAD_IDLE_SECONDS = 30L
     }
 }
 
@@ -199,31 +208,24 @@ class DocumentNotFoundException(
     message: String,
 ) : IOException(message)
 
-private fun resolveAll(host: String): List<InetAddress> = InetAddress.getAllByName(host).toList()
+/**
+ * Thrown by [HttpDocumentFetcher] for a URL it does not dereference whatever the server would
+ * answer: one outside the library's shape rule, or too long for a request.
+ */
+class UnusableUrlException(
+    message: String,
+) : IOException(message)
 
 /**
- * The result of [work] — [what], for the messages — within [timeout], or an [IOException];
- * on failure [work] is cancelled.
+ * Thrown by [HttpDocumentFetcher] when every name lookup it may run at once is taken. The fetch
+ * was not attempted: this says that the fetcher is busy, and nothing about the server.
  */
-private fun <T> awaitWithin(
-    work: CompletableFuture<T>,
-    timeout: Duration,
-    what: String,
-): T {
-    val failure: IOException =
-        try {
-            return work.get(timeout.toNanos(), TimeUnit.NANOSECONDS)
-        } catch (late: TimeoutException) {
-            HttpTimeoutException("$what did not complete within $timeout").apply { initCause(late) }
-        } catch (failed: ExecutionException) {
-            failed.cause as? IOException ?: IOException("$what failed", failed.cause)
-        } catch (interrupted: InterruptedException) {
-            Thread.currentThread().interrupt()
-            InterruptedIOException("interrupted while waiting for $what").apply { initCause(interrupted) }
-        }
-    work.cancel(true)
-    throw failure
-}
+class LookupSlotsTakenException(
+    message: String,
+    cause: Throwable? = null,
+) : IOException(message, cause)
+
+private fun resolveAll(host: String): List<InetAddress> = InetAddress.getAllByName(host).toList()
 
 private const val HTTP_OK = 200
 private const val HTTP_NOT_FOUND = 404

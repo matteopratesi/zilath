@@ -62,15 +62,16 @@ data class OpenId4VpProperties(
     val walletAuthorizationScheme: String = "openid4vp://",
     val transactionTimeToLiveSeconds: Long = DEFAULT_TTL_SECONDS,
     /** Same-device callback base, e.g. `https://rp.example/cb`; empty = cross-device only.
-     *  It is also the `redirect_uris` of the federation entity configuration: a
-     *  cross-device-only RP publishes none, and so cannot satisfy the production IT-Wallet
-     *  anchor's policy, which marks it essential. */
+     *  It is also the `redirect_uris` of the federation entity configuration, an empty list
+     *  for a cross-device-only RP. */
     val sameDeviceCallbackBase: String = "",
     /**
      * The largest wallet response the flow decodes, in characters of the form body: a larger
      * one is refused as malformed before it is decrypted
-     * ([RelyingPartyConfiguration.maxWalletResponseLength]). 1 MiB by default, room for an
-     * issuer's trust chain in the credential header and a disclosed portrait.
+     * ([RelyingPartyConfiguration.maxWalletResponseLength]). 1 MiB by default, room for a
+     * disclosed portrait. Whatever this limit says, an issuer JWT header, embedded
+     * `trust_chain` included, is refused over 20,000 decoded characters (SECURITY.md,
+     * Production readiness).
      *
      * The servlet container limits the same body before the flow sees it, with a form limit
      * of its own, and a response it cuts never reaches the flow as a response: keep the

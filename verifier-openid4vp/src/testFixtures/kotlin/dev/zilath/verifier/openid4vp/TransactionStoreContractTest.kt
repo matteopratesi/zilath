@@ -37,7 +37,9 @@ import java.util.concurrent.TimeUnit
  * The conformance kit for a [TransactionStore]: properties 1 to 5 the flow relies on, as the
  * KDoc of [TransactionStore] numbers them, each checked against YOUR implementation. Not the
  * sixth, retention: whether a store keeps an entry until its expiry and removes it after is
- * observable only on the store's own clock, and is left to the store's own tests.
+ * observable only on the store's own clock, and is left to the store's own tests. Properties 2
+ * and 4 are checked within the one instance [newStore] returns: that they hold between two
+ * nodes on the same backend is for the store's own tests too.
  *
  * It lives in the Zilath repository, in the test fixtures of `verifier-openid4vp`, and is not
  * published to Maven Central (test fixtures never are): copy this file into your tests — it

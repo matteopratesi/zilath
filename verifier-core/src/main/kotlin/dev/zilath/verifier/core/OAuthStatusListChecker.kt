@@ -88,6 +88,11 @@ fun interface StatusListFetcher {
  * credential. Supporting a separate status issuer is a policy decision that needs
  * configuration, not a default.
  *
+ * The [fetcher]'s own limit on a response bounds a list first: a token carries the compressed
+ * list at 16/9 of its size, plus header, claims and signature, and [HttpDocumentFetcher]
+ * refuses more than [HttpDocumentFetcher.DEFAULT_MAX_RESPONSE_BYTES] unless it is built with
+ * a larger `maxResponseBytes`.
+ *
  * @param maxInflatedBytes the largest decompressed list this checker will hold in memory;
  *   see [DEFAULT_MAX_INFLATED_BYTES] for what it means in entries.
  */

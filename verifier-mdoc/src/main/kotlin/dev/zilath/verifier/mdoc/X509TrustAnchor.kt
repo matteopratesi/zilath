@@ -43,7 +43,9 @@ data class X509TrustAnchor(
 ) {
     companion object {
         /**
-         * The certificates of [pem], one anchor each, all with the same [docTypes].
+         * The certificates of [pem], one anchor each, all with the same [docTypes]. Every
+         * certificate in the text becomes one: to pin a signer pass its certificate alone, since
+         * a file with its chain would also trust everyone its CA certifies.
          *
          * @throws IllegalArgumentException when [pem] holds no certificate or is not valid PEM.
          */

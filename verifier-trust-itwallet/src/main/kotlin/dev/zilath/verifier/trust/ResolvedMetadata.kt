@@ -41,7 +41,8 @@ internal fun credentialKeysOf(issuerMetadata: Map<*, *>?): List<JWK> =
  * The credential types the leaf may issue: the `vct` of every SD-JWT entry (`dc+sd-jwt`,
  * or the earlier `vc+sd-jwt`) in its RESOLVED `credential_configurations_supported` —
  * after the immediate superior's metadata and every superior's policy, so a superior that
- * restricts the section restricts the types.
+ * restricts the section restricts the types, on the chains that go through its statement: another
+ * member allowed to have subordinates can vouch for the same entity without the restriction.
  *
  * IT-Wallet 1.4.6 §6.12.1 requires a relying party to check "that the Credential Issuer
  * is allowed in the issuance of the Credential of their interest". Before the fourth

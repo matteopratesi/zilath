@@ -158,7 +158,21 @@ private fun requestedClaimOf(element: JsonElement): RequestedClaim {
     return RequestedClaim(path.map(::pathSegmentOf), id, values)
 }
 
-/** §7: a string names an object member, a non-negative integer an array index, null every element. */
+/**
+ * Refuses a path of [requested], a query for an SD-JWT VC, that indexes an array: see
+ * [ClaimPathSegment.Index].
+ */
+internal fun requireNoArrayIndex(requested: RequestedClaims) {
+    require(requested.claims.none { claim -> claim.path.any { it is ClaimPathSegment.Index } }) {
+        "dcql_query path for an SD-JWT VC must not index an array: select elements with null and " +
+            "constrain them with values"
+    }
+}
+
+/**
+ * §7: a string names an object member, null every element of an array. An integer, an array
+ * index, is read and then refused for an SD-JWT VC by [requireNoArrayIndex].
+ */
 private fun pathSegmentOf(element: JsonElement): ClaimPathSegment =
     when {
         element is JsonNull -> ClaimPathSegment.AllElements

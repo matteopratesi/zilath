@@ -230,9 +230,9 @@ class ChainFreshnessTest {
     }
 
     @Test
-    fun `the refresh follows the superior the provided chain names among the leaf's hints`() {
+    fun `the refresh asks first the superior the provided chain names among the leaf's hints`() {
         // The leaf lists an unrelated superior first; the chain it provides goes through the
-        // intermediate. Resolving from scratch takes the first hint and gets nowhere.
+        // intermediate. Resolving from scratch asks both, in their order.
         val twoHints =
             signedStatement(leafFederationKey, LEAF_ID, LEAF_ID) {
                 claim("jwks", jwksClaim(leafFederationKey))
@@ -249,8 +249,12 @@ class ChainFreshnessTest {
                 "$ANCHOR_ID/fetch?sub=${encode(INTERMEDIATE_ID)}" to { anchorStatement },
             )
         val provided = listOf(twoHints, intermediateStatement, anchorStatement)
+        val unrelated = "https://unrelated.example/.well-known/openid-federation"
         assertThat(trustedKeyIds(evaluator(fetcher).evaluate(withProvided(provided)))).containsExactly(issuerKid)
-        assertThat(untrustedReason(evaluator(fetcher).evaluate(inputFor()))).contains("cannot fetch")
+        assertThat(fetched).doesNotContain(unrelated)
+        fetched.clear()
+        assertThat(trustedKeyIds(evaluator(fetcher).evaluate(inputFor()))).containsExactly(issuerKid)
+        assertThat(fetched).startsWith(wellKnownLeaf, unrelated)
     }
 
     @Test
