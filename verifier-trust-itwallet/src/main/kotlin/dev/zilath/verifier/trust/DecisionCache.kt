@@ -36,14 +36,26 @@ internal class DecisionCache(
         val decision: TrustDecision.Trusted,
         val preferredSuperiors: List<String>,
         val isDirect: Boolean,
-        val from: Instant,
+        val start: Start,
         val until: Instant,
     )
 
-    private val decisions = linkedMapOf<String, Kept>()
+    /**
+     * The start of an evaluation: what it fetches is at least as recent as [at]. The [order] tells
+     * which of two started later, which their instants do not when they are the same or the clock
+     * has been set back.
+     */
+    class Start(
+        val at: Instant,
+        val order: Long,
+    )
 
-    /** The moment an evaluation starts at: what it fetches is at least this recent. */
-    fun now(): Instant = clock.instant()
+    private val decisions = linkedMapOf<String, Kept>()
+    private var started = 0L
+
+    /** To be called before an evaluation fetches anything, and its result given to [keep]. */
+    @Synchronized
+    fun start(): Start = Start(clock.instant(), started++)
 
     /**
      * The decision kept for [issuer], if an evaluation now would walk the same way to it: an
@@ -58,39 +70,30 @@ internal class DecisionCache(
     ): TrustDecision.Trusted? {
         val kept = decisions[issuer] ?: return null
         val now = clock.instant()
-        val isCurrent = !now.isBefore(kept.from) && now.isBefore(kept.until)
+        val isCurrent = !now.isBefore(kept.start.at) && now.isBefore(kept.until)
         val isSameWalk = kept.isDirect || kept.preferredSuperiors == preferredSuperiors
         return kept.decision.takeIf { isCurrent && isSameWalk }
     }
 
     /**
-     * Keeps what [chain] decided for [issuer], in an evaluation started at [from]. A chain any
-     * document of which is not from this evaluation is not kept. Neither is one from an
-     * evaluation that started before the one already kept, unless the clock has been set back
-     * to before that one.
+     * Keeps what [chain] decided for [issuer], in the evaluation that began with [start]. A chain
+     * any document of which is not from this evaluation is not kept. Neither is one from an
+     * evaluation that started before the one already kept.
      */
     @Synchronized
     fun keep(
         issuer: String,
         preferredSuperiors: List<String>,
         chain: ValidatedChain,
-        from: Instant,
+        start: Start,
     ) {
-        if (keepFor.isZero || chain.unanswered.isNotEmpty() || isOutdated(issuer, from)) return
+        if (keepFor.isZero || chain.unanswered.isNotEmpty()) return
+        if (decisions[issuer].let { it != null && it.start.order > start.order }) return
         val documents = chain.statements + chain.links.mapNotNull { it.superiorConfiguration }
-        val until = minOf(from.plus(keepFor), documents.minOf { it.expiresAt })
+        val until = minOf(start.at.plus(keepFor), documents.minOf { it.expiresAt })
         decisions.remove(issuer)
-        decisions[issuer] = Kept(chain.decision, preferredSuperiors, chain.links.size == 1, from, until)
+        decisions[issuer] = Kept(chain.decision, preferredSuperiors, chain.links.size == 1, start, until)
         if (decisions.size > MAX_DECISIONS) decisions.remove(decisions.keys.first())
-    }
-
-    /** Whether what is kept for [issuer] is of a later evaluation than one started at [from]. */
-    private fun isOutdated(
-        issuer: String,
-        from: Instant,
-    ): Boolean {
-        val kept = decisions[issuer] ?: return false
-        return from.isBefore(kept.from) && !clock.instant().isBefore(kept.from)
     }
 
     companion object {

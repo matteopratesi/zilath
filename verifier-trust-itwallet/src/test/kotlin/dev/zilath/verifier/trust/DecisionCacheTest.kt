@@ -176,20 +176,23 @@ class DecisionCacheTest {
 
     @Test
     fun `a slower evaluation does not overwrite what a later one decided`() {
-        val federation = ScriptedFederation.direct()
-        val evaluator = evaluator(federation)
-        var later: TrustDecision? = null
-        val statement = ScriptedFederation.statementUrl(ANCHOR_ID, LEAF_ID)
-        // While the first evaluation waits for its last document, a second one starts and ends.
-        federation.at(statement) {
-            federation.vouches(ANCHOR_ID, LEAF_ID, anchorStatementAboutLeaf())
-            clock.pass(Duration.ofSeconds(1))
-            later = evaluator.evaluate(inputFor())
-            anchorStatementAboutLeaf()
+        // By the clock the later one starts after, at the same instant, or before: it was set back.
+        for (seconds in listOf(1L, 0L, -1L)) {
+            val federation = ScriptedFederation.direct()
+            val evaluator = evaluator(federation)
+            var later: TrustDecision? = null
+            val statement = ScriptedFederation.statementUrl(ANCHOR_ID, LEAF_ID)
+            // While the first evaluation waits for its last document, a second one starts and ends.
+            federation.at(statement) {
+                federation.vouches(ANCHOR_ID, LEAF_ID, anchorStatementAboutLeaf())
+                clock.pass(Duration.ofSeconds(seconds))
+                later = evaluator.evaluate(inputFor())
+                anchorStatementAboutLeaf()
+            }
+            val earlier = evaluator.evaluate(inputFor())
+            assertTrusted(earlier)
+            assertThat(evaluator.evaluate(inputFor())).isSameAs(later).isNotSameAs(earlier)
         }
-        val earlier = evaluator.evaluate(inputFor())
-        assertTrusted(earlier)
-        assertThat(evaluator.evaluate(inputFor())).isSameAs(later).isNotSameAs(earlier)
     }
 
     @Test

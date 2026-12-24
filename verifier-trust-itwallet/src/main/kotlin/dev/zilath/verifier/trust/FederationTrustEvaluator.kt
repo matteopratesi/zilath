@@ -212,10 +212,10 @@ class FederationTrustEvaluator internal constructor(
     ): TrustDecision.Trusted {
         val preferred = provided?.superiors.orEmpty()
         decisions.decisionFor(issuer, preferred)?.let { return it }
-        val startedAt = decisions.now()
+        val start = decisions.start()
         val (chain, isResolved) = resolve(issuer, provided)
         learnFrom(chain)
-        if (isResolved) decisions.keep(issuer, preferred, chain, startedAt)
+        if (isResolved) decisions.keep(issuer, preferred, chain, start)
         return chain.decision
     }
 
