@@ -18,7 +18,9 @@ package dev.zilath.verifier.openid4vp
 
 import com.nimbusds.jwt.SignedJWT
 import dev.zilath.verifier.core.InternalZilathApi
+import dev.zilath.verifier.core.NumericDateClaim
 import dev.zilath.verifier.core.mediaTypeMatches
+import dev.zilath.verifier.core.numericDateClaim
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicReference
@@ -76,7 +78,7 @@ internal fun trustChainExpiryOf(
     chain: List<String>,
     entityId: String,
 ): Instant {
-    val statements =
+    val elements =
         chain.map { element ->
             val jwt =
                 requireNotNull(
@@ -85,10 +87,13 @@ internal fun trustChainExpiryOf(
             require(mediaTypeMatches(jwt.header.type?.toString(), RpEntityConfiguration.ENTITY_STATEMENT_TYP)) {
                 "a trust chain element is not an entity statement"
             }
-            requireNotNull(
-                runCatching { jwt.jwtClaimsSet }.getOrNull(),
-            ) { "a trust chain element has unreadable claims" }
+            val claims =
+                requireNotNull(
+                    runCatching { jwt.jwtClaimsSet }.getOrNull(),
+                ) { "a trust chain element has unreadable claims" }
+            jwt to claims
         }
+    val statements = elements.map { (_, claims) -> claims }
     val leaf = statements.first()
     require(leaf.issuer == entityId && leaf.subject == entityId) {
         "the trust chain must start with this RP's own entity configuration"
@@ -96,8 +101,17 @@ internal fun trustChainExpiryOf(
     statements.zipWithNext().forEach { (lower, upper) ->
         require(upper.subject == lower.issuer) { "the trust chain statements are not linked by iss and sub" }
     }
-    return statements.minOf { requireNotNull(it.expirationTime) { "a trust chain statement has no exp" }.toInstant() }
+    return elements.minOf { (jwt, _) ->
+        requireNotNull(numericDateOf(jwt, "exp")) { "a trust chain statement has no valid exp" }
+    }
 }
+
+/** The NumericDate [name] of [jwt] as its payload carries it, or null when absent or invalid. */
+@OptIn(InternalZilathApi::class)
+internal fun numericDateOf(
+    jwt: SignedJWT,
+    name: String,
+): Instant? = (numericDateClaim(jwt.payload.toJSONObject(), name) as? NumericDateClaim.At)?.instant
 
 /**
  * The same minute of clock tolerance the verifier grants issuers and statements: a chain

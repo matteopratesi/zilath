@@ -21,7 +21,7 @@ import dev.zilath.verifier.core.InternalZilathApi
 import dev.zilath.verifier.core.mediaTypeMatches
 import java.time.Duration
 import java.time.Instant
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * A trust mark issued to the relying party (OpenID Federation 1.0 §7), as its issuer returned
@@ -55,29 +55,42 @@ fun interface TrustMarkSource {
  * The trust marks to publish in an entity configuration built at [now]: the source's, or the
  * configured ones. Never one that has expired or is not yet valid — `iat` more than
  * [CLOCK_SKEW] ahead — nor, from a source, one that is not this relying party's: a wallet
- * must reject each (OpenID Federation 1.0 §7.3), so it is left out, and logged once.
+ * must reject each (OpenID Federation 1.0 §7.3), so it is left out. What is wrong is logged
+ * in one warning, again only when it changes.
  */
 internal fun trustMarksToPublish(
     federation: RpFederationConfig,
     now: Instant,
 ): List<RpTrustMark> {
+    val problems = mutableListOf<String>()
     val marks =
         federation.trustMarkSource?.let { source ->
             runCatching { source.currentTrustMarks() }
-                .onFailure { warnOnce("the trust mark source failed (${it.javaClass.name})") }
+                .onFailure { problems.add("the trust mark source failed (${it.javaClass.name})") }
                 .getOrNull()
         } ?: federation.trustMarks
-    return marks.filter { mark ->
-        val validity = runCatching { trustMarkValidityOf(mark, federation.entityId) }.getOrNull()
-        val problem =
-            when {
-                validity == null -> "is not a valid mark for this RP"
-                now.plus(CLOCK_SKEW).isBefore(validity.issuedAt) -> "is not valid yet"
-                !now.isBefore(validity.expiresAt) -> "has expired"
-                else -> null
-            }
-        if (problem != null) warnOnce("the trust mark of type ${mark.type} $problem")
-        problem == null
+    val published =
+        marks.filter { mark ->
+            val problem = problemOf(mark, federation.entityId, now)
+            if (problem != null) problems.add("the trust mark of type ${mark.type} $problem")
+            problem == null
+        }
+    warnOnce(federation.entityId, problems)
+    return published
+}
+
+/** Why [mark] is not published at [now], or null when it is. */
+private fun problemOf(
+    mark: RpTrustMark,
+    entityId: String,
+    now: Instant,
+): String? {
+    val validity = runCatching { trustMarkValidityOf(mark, entityId) }.getOrNull()
+    return when {
+        validity == null -> "is not a valid mark for this RP"
+        now.plus(CLOCK_SKEW).isBefore(validity.issuedAt) -> "is not valid yet"
+        !now.isBefore(validity.expiresAt) -> "has expired"
+        else -> null
     }
 }
 
@@ -113,9 +126,9 @@ internal fun trustMarkValidityOf(
     }
     require(claims.subject == entityId) { "trust mark ${mark.type} was issued to another entity" }
     require(!claims.issuer.isNullOrBlank()) { "trust mark ${mark.type} names no issuer" }
-    val issuedAt = requireNotNull(claims.issueTime) { "trust mark ${mark.type} has no iat" }
-    val expiresAt = requireNotNull(claims.expirationTime) { "trust mark ${mark.type} has no exp" }
-    return TrustMarkValidity(issuedAt.toInstant(), expiresAt.toInstant())
+    val issuedAt = requireNotNull(numericDateOf(jwt, "iat")) { "trust mark ${mark.type} has no valid iat" }
+    val expiresAt = requireNotNull(numericDateOf(jwt, "exp")) { "trust mark ${mark.type} has no valid exp" }
+    return TrustMarkValidity(issuedAt, expiresAt)
 }
 
 /**
@@ -128,11 +141,21 @@ private const val TRUST_MARK_TYP = "trust-mark+jwt"
 
 private val logger = System.getLogger(TrustMarkSource::class.java.name)
 
-/** The message last logged, so an unusable mark is logged once, not per entity configuration. */
-private val lastWarned = AtomicReference<String?>()
+/** The message last logged for each entity id, so it is logged once, not per entity configuration. */
+private val lastWarned = ConcurrentHashMap<String, String>()
 
-private fun warnOnce(message: String) {
-    if (lastWarned.getAndSet(message) != message) {
-        logger.log(System.Logger.Level.WARNING, "$message: it is left out of the entity configuration")
+/** One entry per relying party is expected; a process with more than this starts the memory again. */
+private const val MAX_REMEMBERED_ENTITIES = 1000
+
+private fun warnOnce(
+    entityId: String,
+    problems: List<String>,
+) {
+    if (problems.isEmpty()) return
+    // Sorted, so that a source listing the same marks in another order says nothing new.
+    val message = problems.sorted().joinToString("; ")
+    if (lastWarned.size >= MAX_REMEMBERED_ENTITIES && !lastWarned.containsKey(entityId)) lastWarned.clear()
+    if (lastWarned.put(entityId, message) != message) {
+        logger.log(System.Logger.Level.WARNING, "$message: left out of the entity configuration")
     }
 }
