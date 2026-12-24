@@ -380,12 +380,13 @@ internal class TransactionLifecycle(
      * there until something next read it. The same answer is owed when the store has removed
      * the expired entry in the meantime: there is nothing to record into, and no claim leaves.
      *
-     * An update the store throws from is tried again (see [retried]). The store may have
-     * committed it before throwing: an entry holding the hash of this call's own code was
-     * recorded by this call, which still hands the redirect back.
+     * An update the store throws from is tried again (see [retried]), by the time of the new
+     * attempt: the transaction may have expired since. The store may have committed it before
+     * throwing: an entry holding the hash of this call's own code was recorded by this call,
+     * which still hands the redirect back.
      *
      * The clock is read again once the update has returned. The transaction may expire, and
-     * the store redact it, between the first reading and the update, which then writes the
+     * the store redact it, between the last reading and the update, which then writes the
      * outcome into an entry the store will not redact again: this call does it.
      */
     private fun record(
@@ -395,22 +396,24 @@ internal class TransactionLifecycle(
     ): HandledResponse {
         // A replayed response must not clobber the first, recorded outcome.
         if (!isOpen(before)) return HandledResponse(outcome)
-        val now = clock.instant()
+        var now = Instant.MIN
         val code = responseCodeFor(before.mode, outcome)
         val codeHash = code?.let(::secretHashOf)
         val state = if (outcome is FlowOutcome.Verified) TransactionState.VERIFIED else TransactionState.REJECTED
 
         val previous =
             retried {
+                val attempted = maxOf(now, clock.instant())
+                now = attempted
                 store.compareAndUpdate(txId) { current ->
                     when {
                         !isRecordable(current) -> current
-                        current.isExpired(now) -> current.redactedForExpiry()
+                        current.isExpired(attempted) -> current.redactedForExpiry()
                         else -> current.copy(state = state, outcome = outcome, responseCodeHash = codeHash)
                     }
                 }
             }
-        // Never before the first reading: if the clock was set back in between, what the update
+        // Never before an earlier reading: if the clock was set back in between, what an update
         // took for expired is expired here too.
         val afterwards = maxOf(now, clock.instant())
         return when {

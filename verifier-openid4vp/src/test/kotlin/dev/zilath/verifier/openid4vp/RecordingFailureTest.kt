@@ -20,6 +20,7 @@ import dev.zilath.verifier.core.SdJwtVcCredentialVerifier
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
+import java.time.Duration
 
 /** A store call that fails while an outcome is being recorded: the nonce is already spent. */
 class RecordingFailureTest : FlowTestSupport() {
@@ -63,6 +64,34 @@ class RecordingFailureTest : FlowTestSupport() {
             .isInstanceOf(IllegalStateException::class.java)
             .hasMessage(FailingRecordStore.FAILURE)
         assertThat(store.recordingAttempts).isEqualTo(3)
+    }
+
+    @Test
+    fun `an outcome is not recorded by an attempt made after the transaction expired`() {
+        val entries = RetainingTransactionStore()
+        var attempts = 0
+        val expiring =
+            object : TransactionStore by entries {
+                override fun compareAndUpdate(
+                    id: TransactionId,
+                    update: (Transaction) -> Transaction,
+                ): Transaction? {
+                    if (entries.get(id)?.state == TransactionState.CREATED) return entries.compareAndUpdate(id, update)
+                    // The first attempt fails and the transaction expires; the others write, then fail.
+                    if (attempts++ == 0) clock.advance(Duration.ofHours(1)) else entries.compareAndUpdate(id, update)
+                    error("the store is unreachable")
+                }
+            }
+        val expiringFlow = OpenId4VpVerificationFlow(config, SdJwtVcCredentialVerifier(), expiring, clock)
+        val started = expiringFlow.start(pid, FlowMode.SAME_DEVICE)
+        val response = walletBody(started, source = expiringFlow)
+
+        assertThatThrownBy { expiringFlow.handleWalletResponse(started.id, response) }
+            .hasMessage("the store is unreachable")
+        assertThat(attempts).isEqualTo(3)
+        val left = checkNotNull(entries.get(started.id))
+        assertThat(left.outcome).isNull()
+        assertThat(left.responseCodeHash).isNull()
     }
 
     private fun assertReturnsAndReads(mode: FlowMode) {
