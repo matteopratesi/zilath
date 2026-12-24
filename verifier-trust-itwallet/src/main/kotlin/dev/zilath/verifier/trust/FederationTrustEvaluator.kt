@@ -61,6 +61,9 @@ import java.time.Duration
  * 4. The refreshed chain is validated by the same rules, and one that does not validate is
  *    untrusted: nothing else is tried.
  *
+ * With a `decisionCacheTime`, none of this happens again for an issuer trusted that recently:
+ * the decision is given as it was. A `trust_chain` header is still checked for its shape first.
+ *
  * An evaluation makes up to 12 fetches — more only when `maxChainLength` is above 6, up to one
  * walk of that length — never two of the same URL, and starts none, nor tries another superior,
  * once `maxEvaluationTime` is over. When either runs out the issuer is untrusted, with
@@ -87,14 +90,15 @@ import java.time.Duration
  * back a key the issuer may have changed because it was stolen.
  *
  * Every subordinate statement must be valid for at most `maxStatementLifetime`, 24 hours by
- * default: IT-Wallet 1.4.6 §6.11.1 wants a revocation propagated within 24 hours, so a
- * trust chain must not be valid for longer than that, and a chain expires with its
- * earliest statement. Entity configurations are not capped: the production issuer's lives
+ * default, give or take the minute of clock skew: IT-Wallet 1.4.6 §6.11.1 wants a revocation
+ * propagated within 24 hours, so a trust chain must not be valid for longer than that, and a
+ * chain expires with its earliest statement. Entity configurations are not capped: the production issuer's lives
  * 365 days.
  *
  * On success the decision carries the keys the issuer signs credentials with: the `jwks`
  * of its `openid_credential_issuer` metadata AFTER applying the `metadata_policy` of the
- * superior statements (merged anchor-first, OID-FED §6.1). There is no fallback: a leaf
+ * superior statements (merged anchor-first, OID-FED §6.1), but for keys it says are not for
+ * signing (`use`, `key_ops`) or were revoked as compromised. There is no fallback: a leaf
  * whose resolved `openid_credential_issuer` metadata advertises no `jwks` is untrusted;
  * federation keys only ever verify entity statements. A policy conflict or violation
  * fails the evaluation. The decision also names the credential types the issuer may
@@ -107,6 +111,7 @@ class FederationTrustEvaluator internal constructor(
     private val rules: ChainRules,
     private val offlineFallback: Boolean,
     private val nanoTime: () -> Long,
+    decisionCacheTime: Duration = Duration.ZERO,
 ) : TrustEvaluator {
     /**
      * An evaluator that trusts what [anchor] vouches for, as the documents from [fetcher] say.
@@ -116,7 +121,8 @@ class FederationTrustEvaluator internal constructor(
      *   configuration, which may close a provided chain, is not counted. Four by default: a
      *   leaf under two intermediates.
      * @param offlineFallback false (the default) for a relying party that is online — every
-     *   decision reflects the federation as it is now. True for deployments that must keep
+     *   decision reflects the federation as it is now, unless `decisionCacheTime` says otherwise.
+     *   True for deployments that must keep
      *   working through an outage: an entity that cannot be reached is then answered for by
      *   its document in the chain the credential carries. For a superior, the cost is not seeing
      *   its revocations until it is reachable again; for the issuer itself, whose own
@@ -125,7 +131,8 @@ class FederationTrustEvaluator internal constructor(
      *   trusted this way the log has a warning naming the entities that did not answer. It is not
      *   repeated for ten minutes for the same entities, and stops at 20 different sets of them in
      *   that time.
-     * @param maxStatementLifetime the longest a subordinate statement may be valid for.
+     * @param maxStatementLifetime the longest a subordinate statement may be valid for, with a
+     *   minute's tolerance on top.
      * @param maxEvaluationTime how long one evaluation may go on starting fetches and trying
      *   superiors: it ends at most one fetch later. With `offlineFallback` it must leave room for
      *   the time the documents that arrive take, and for one timeout of [fetcher]'s for each that
@@ -136,6 +143,19 @@ class FederationTrustEvaluator internal constructor(
      *   seconds at most, the default of [HttpFederationFetcher], and the documents that arrive take
      *   less than ten in all. Give more for longer chains, other superiors or a slower fetcher. It
      *   does not raise the number of fetches, which the class documentation gives.
+     * @param decisionCacheTime how long a trusted decision may be given again for the same issuer
+     *   without asking the federation; from zero, the default, to 15 minutes. It saves the fetches
+     *   of a verification — three for an issuer directly under the anchor — so a sender who names a
+     *   genuine issuer does not make the federation serve them each time, and a federation that is
+     *   throttling or down still leaves recently seen issuers verified; the issuer and the anchor
+     *   also stop seeing each verification. The cost is that a withdrawal, a changed key or a
+     *   changed policy is heard later, by at most this time. It is off by default so that the
+     *   decision reflects the federation as it is now. Only [TrustDecision.Trusted] decisions made
+     *   from documents all fetched at that time are kept: never a failure, nor one that used a
+     *   document from a `trust_chain` or came from `offlineFallback`. Never past the earliest `exp`
+     *   of those documents, and for the last 256 issuers. For an issuer under an intermediate the
+     *   kept decision is given only when the credential's `trust_chain` names the same superiors as
+     *   the one it was made with, or neither has a `trust_chain`.
      */
     @Suppress("LongParameterList") // Settings, each independent of the others and with a default.
     constructor(
@@ -146,19 +166,25 @@ class FederationTrustEvaluator internal constructor(
         offlineFallback: Boolean = false,
         maxStatementLifetime: Duration = DEFAULT_MAX_STATEMENT_LIFETIME,
         maxEvaluationTime: Duration = DEFAULT_MAX_EVALUATION_TIME,
+        decisionCacheTime: Duration = Duration.ZERO,
     ) : this(
         fetcher,
         ChainRules(anchor, clock, maxChainLength, maxStatementLifetime, maxEvaluationTime),
         offlineFallback,
         System::nanoTime,
+        decisionCacheTime,
     )
 
     private val leaves = LeafMemory()
     private val fallbackLog = FallbackLog(nanoTime)
+    private val decisions = DecisionCache(decisionCacheTime, rules.clock)
 
     init {
         require(rules.maxStatementLifetime > Duration.ZERO) { "the maximum statement lifetime must be positive" }
         require(rules.maxEvaluationTime > Duration.ZERO) { "the maximum evaluation time must be positive" }
+        require(decisionCacheTime >= Duration.ZERO && decisionCacheTime <= MAX_DECISION_CACHE_TIME) {
+            "the decision cache time must be between zero and 15 minutes"
+        }
         tellFetcher(anchorFetchEndpoint = null, memberUrls = emptyList(), validFor = Duration.ZERO)
     }
 
@@ -170,7 +196,7 @@ class FederationTrustEvaluator internal constructor(
             // credential, and the leaf must be the entity that issued it.
             val issuer = issuerChain.issuer ?: trustFail("credential has no iss claim")
             val provided = issuerChain.trustChain.ifEmpty { null }?.let { providedChainOf(it, issuer, rules) }
-            resolve(issuer, provided).also(::learnFrom).decision
+            evaluate(issuer, provided)
         }.getOrElse { failure ->
             when (failure) {
                 is TrustFailure -> TrustDecision.Untrusted(failure.message)
@@ -180,16 +206,30 @@ class FederationTrustEvaluator internal constructor(
             }
         }
 
+    private fun evaluate(
+        issuer: String,
+        provided: ProvidedChain?,
+    ): TrustDecision.Trusted {
+        val preferred = provided?.superiors.orEmpty()
+        decisions.decisionFor(issuer, preferred)?.let { return it }
+        val startedAt = decisions.now()
+        val (chain, isResolved) = resolve(issuer, provided)
+        learnFrom(chain)
+        if (isResolved) decisions.keep(issuer, preferred, chain, startedAt)
+        return chain.decision
+    }
+
+    /** The chain for [issuer], and whether it was resolved online rather than refreshed. */
     private fun resolve(
         issuer: String,
         provided: ProvidedChain?,
-    ): ValidatedChain {
+    ): Pair<ValidatedChain, Boolean> {
         val documents = FederationDocuments(fetcher, rules, nanoTime)
-        return runCatching { resolveChain(documents, issuer, rules, provided?.superiors.orEmpty()) }
+        return runCatching { resolveChain(documents, issuer, rules, provided?.superiors.orEmpty()) to true }
             .getOrElse { failure ->
                 // Every other failure is the federation's answer, or this side's own.
                 if (failure !is FederationUnreachable || !offlineFallback || provided == null) throw failure
-                refreshAlongProvidedPath(documents, provided, rules, leaves.configurationOf(issuer))
+                refreshAlongProvidedPath(documents, provided, rules, leaves.configurationOf(issuer)) to false
             }
     }
 
@@ -217,6 +257,11 @@ class FederationTrustEvaluator internal constructor(
             ?.onFederationHosts(rules.anchor.entityId, anchorFetchEndpoint, memberUrls, validFor)
     }
 }
+
+/** The longest a trusted decision may be kept: a bound on how late a withdrawal is heard. */
+private val MAX_DECISION_CACHE_TIME: Duration = Duration.ofMinutes(MAX_DECISION_CACHE_MINUTES)
+
+private const val MAX_DECISION_CACHE_MINUTES = 15L
 
 /**
  * The trust anchor identity and federation keys, obtained out-of-band.
