@@ -97,7 +97,8 @@ private fun verifyTopDown(
  * the configured keys BEFORE its `federation_fetch_endpoint` is used.
  *
  * An intermediate's configuration cannot be verified at that point — its keys come from
- * the statement about it, fetched next — but the anchor's keys are known out-of-band. It
+ * the statement about it, fetched next, so [requireGenuineIntermediateConfiguration] does it
+ * later — but the anchor's keys are known out-of-band. It
  * used to be taken as served: whoever could answer for the anchor's well-known URL (a
  * proxying fetcher, an interposed name or certificate) pointed the library at a fetch
  * endpoint of their choosing, and the forgery surfaced only when the statement from there
@@ -111,6 +112,25 @@ internal fun requireGenuineAnchorConfiguration(
     requireAcceptedAlgorithm(configuration, "the trust anchor's entity configuration")
     if (!verifiesWithAny(configuration.jwt, listOf(keyNamedBy(configuration, rules.anchor.federationKeys)))) {
         trustFail("the trust anchor's entity configuration does not verify with the configured keys")
+    }
+}
+
+/**
+ * The entity configuration of an intermediate, fetched while resolving a chain, checked with
+ * [attestedKeys], those the verified statement of its superior gives it, and for its validity
+ * window. Its own `jwks` would prove nothing. It cannot be checked before it is used: the
+ * superior's statement is asked for after the intermediate's configuration has said where its
+ * own statements are and who its superiors are. So a chain is accepted only once this holds.
+ */
+internal fun requireGenuineIntermediateConfiguration(
+    configuration: EntityStatement,
+    attestedKeys: List<JWK>,
+    rules: ChainRules,
+) {
+    checkValidityWindow(configuration, rules.clock.instant())
+    requireAcceptedAlgorithm(configuration, "an intermediate's entity configuration")
+    if (!verifiesWithAny(configuration.jwt, listOf(keyNamedBy(configuration, attestedKeys)))) {
+        trustFail("an intermediate's entity configuration does not verify with the keys its superior attests")
     }
 }
 
@@ -163,13 +183,17 @@ internal fun isExpired(
  * longer serving its statement, and a copy that stays valid for a year keeps the entity
  * trusted for a year wherever the copy is replayed. Subordinate statements only — an entity
  * configuration is the entity's own and the production issuer's lives 365 days.
+ *
+ * The minute of tolerance `iat` and `exp` are given applies here too: the production anchor's
+ * statements last exactly the default, so an `iat` set back a few seconds for a slow clock
+ * would otherwise refuse every entity under it.
  */
 private fun checkLifetime(
     statement: EntityStatement,
     maxLifetime: Duration,
 ) {
-    if (Duration.between(statement.issuedAt, statement.expiresAt) > maxLifetime) {
-        trustFail("a subordinate statement is valid for longer than the configured maximum")
+    if (Duration.between(statement.issuedAt, statement.expiresAt).minus(CLOCK_SKEW) > maxLifetime) {
+        trustFail("a subordinate statement is valid for longer than the configured maximum of $maxLifetime")
     }
 }
 

@@ -50,8 +50,10 @@ internal class FederationDocuments(
 
     /**
      * The entity configuration of [entityId] from its well-known URL, once the id has the shape
-     * an entity id must have; its `iss` and `sub` must be [entityId]. Its signature is verified
-     * with the rest of the chain.
+     * an entity id must have; its `iss` and `sub` must be [entityId]. Its signature and validity
+     * are not checked here: the leaf's are with the rest of the chain, the anchor's before it is
+     * used (see [anchorConfiguration]), an intermediate's before a chain through it is accepted.
+     * That of a superior from which no chain comes together is never checked.
      */
     fun configurationOf(entityId: String): EntityStatement {
         requireUsableEntityId(entityId)
