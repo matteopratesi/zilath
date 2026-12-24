@@ -41,7 +41,8 @@ The low findings of the review 0.6.0 came out of. Some of it refuses more, some 
   positive; `OAuthStatusListChecker` a `maxAge` that is not positive or is over 3650 days;
   `HttpDocumentFetcher` a timeout over one hour.
 - The contract kit for a `TransactionStore` checks that every state and rejection reason reads back
-  as it was written: a store that passed may now fail.
+  as it was written, and that ids which differ only in case or by a trailing space are different
+  ones: a store that passed may now fail.
 
 ### Security — what the verifiers now refuse
 

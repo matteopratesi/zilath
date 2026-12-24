@@ -36,10 +36,10 @@ import java.util.concurrent.TimeUnit
 
 /**
  * The conformance kit for a [TransactionStore]: properties 1 to 5 the flow relies on, as the
- * KDoc of [TransactionStore] numbers them, each checked against YOUR implementation. Not the
- * sixth, retention: whether a store keeps an entry until its expiry and removes it after is
- * observable only on the store's own clock, and is left to the store's own tests. Nor the
- * seventh, what a call that throws leaves behind. Properties 2
+ * KDoc of [TransactionStore] numbers them, and that ids are compared exactly, each checked
+ * against YOUR implementation. Not the sixth, retention: whether a store keeps an entry until
+ * its expiry and removes it after is observable only on the store's own clock, and is left to
+ * the store's own tests. Nor the seventh, what a call that throws leaves behind. Properties 2
  * and 4 are checked within the one instance [newStore] returns: that they hold between two
  * nodes on the same backend is for the store's own tests too.
  *
@@ -103,6 +103,17 @@ abstract class TransactionStoreContractTest {
         assertThat(store.get(stored.id)?.returned).isTrue()
         store.remove(stored.id)
         assertThat(store.get(stored.id)).isNull()
+    }
+
+    @Test
+    fun `ids that differ in case or by a trailing space are different ids`() {
+        val stored = sampleTransaction("tx-Exact")
+        store.put(stored)
+        for (other in listOf("tx-exact", "tx-Exact ").map(::TransactionId)) {
+            assertThat(store.get(other)).isNull()
+            assertThat(store.compareAndUpdate(other) { it.copy(state = TransactionState.PRESENTED) }).isNull()
+        }
+        assertThat(store.get(stored.id)).isEqualTo(stored)
     }
 
     @Test
