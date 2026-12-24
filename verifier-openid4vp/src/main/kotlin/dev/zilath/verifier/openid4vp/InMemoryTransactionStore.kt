@@ -215,7 +215,8 @@ class InMemoryTransactionStore internal constructor(
         var setAside: Due? = null
         try {
             while (queue.peek()?.at?.isBefore(now) == true) {
-                val due = queue.poll()
+                // Emptied by close() since the look above: nothing is left to do.
+                val due = queue.poll() ?: break
                 // Set aside before it is tried: polled and not applied, it would be forgotten.
                 due.nextSetAside = setAside
                 setAside = due
