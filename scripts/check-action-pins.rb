@@ -23,7 +23,10 @@ def uses_of(node, found)
       found << "a key that is not text" unless key.is_a?(Psych::Nodes::Scalar)
       next unless key.is_a?(Psych::Nodes::Scalar) && key.value == "uses"
 
-      # Anything but a plain value (an alias, a list) cannot be read as a reference: refused.
+      # Never a reference, which GitHub takes only as text, but an input or a job of that name.
+      next if value.is_a?(Psych::Nodes::Mapping)
+
+      # Anything else that is not plain (an alias, a list) cannot be read as a reference: refused.
       found << (value.is_a?(Psych::Nodes::Scalar) ? value.value : "a value that is not text")
     end
   end
