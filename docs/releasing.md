@@ -66,9 +66,12 @@ gpg --send-keys --keyserver keys.openpgp.org <KEY_ID>
 
 RSA 4096, sign-only, three years. RSA rather than Ed25519 because what matters here is that
 the signature verifies in whatever tool meets the artifact, forever; expiry is safe because
-signatures made while the key was valid stay valid. Nothing in the build or in
-`verify-bundle.sh` notices an expired key: check its date before a release
-(`gpg --list-secret-keys`).
+signatures made while the key was valid stay valid. The build signs with an expired key without
+a word; `verify-bundle.sh` refuses the bundle that comes out. Check the date before a release
+all the same (`gpg --list-secret-keys`).
+
+A new key also means a new `RELEASE_KEY` in `scripts/verify-bundle.sh` and a new fingerprint in
+the README.
 
 The user id goes on a public keyserver and stays there. Decide the name and email before
 generating, not after.
@@ -218,7 +221,9 @@ available everywhere and `GPG_TTY` is what this file assumes.
 
    Read the diff of the file before committing it: every new line is an artifact the
    release will be built from. An `also-trust` line means that the bytes of an already
-   pinned version changed: stop, and compare with the checksum the publisher shows.
+   pinned version changed: stop, and compare with the checksum the publisher shows. CI
+   refuses the file while one is there. CI is also the second network the checksums are
+   compared from, the documentation generator's included.
 
    Then **re-read `README.md`, `SECURITY.md` and `docs/privacy-by-design.md` against the
    code being released**: every sentence about what the library does, keeps, returns or
@@ -269,11 +274,12 @@ available everywhere and `GPG_TTY` is what this file assumes.
    - every artifact belongs to the version being released — asserted positively against the
      expected version, not by excluding one old version somebody remembered — and is one of the
      five files a module publishes;
-   - every artifact has its `.asc`, `.md5` and `.sha1`: that the files are there, not what
-     they hold. No signature, signer or checksum is verified;
+   - every artifact has its `.asc`, `.md5` and `.sha1`, the two checksums are the artifact's,
+     and the signature is valid and made by the release key, not expired. It needs `gpg`, with
+     the public half of that key in your keyring;
    - nothing from `demo-checkout` or the test fixtures got in;
    - the bundle holds exactly the modules marked "yes" under "What gets published", no more
-     and no fewer. The script carries the same list (`EXPECTED_MODULES`), and the two change
+     and no fewer, each with its five files. The script carries the same list (`EXPECTED_MODULES`), and the two change
      together: shipping a module for the first time means editing both, which is the
      decision to ship it.
 

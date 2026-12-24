@@ -20,11 +20,18 @@ BUNDLE="${2:-build/central/zilath-central-bundle.zip}"
 # decision of its own rather than a side effect of adding it to the build.
 EXPECTED_MODULES="verifier-core verifier-openid4vp verifier-mdoc verifier-trust-itwallet verifier-spring-boot-starter"
 
+# The key every release is signed with (docs/releasing.md). Its public half has to be in the
+# keyring of whoever runs this.
+RELEASE_KEY=6A207A58428BC47BA9AC0029392ABDC140E3041A
+
 if [ -z "$VERSION" ]; then
     echo "usage: $0 <version> [bundle.zip]" >&2
     echo "  e.g. $0 0.2.0" >&2
     exit 2
 fi
+for tool in gpg openssl unzip; do
+    command -v "$tool" >/dev/null || { echo "$tool is needed to check a bundle" >&2; exit 2; }
+done
 [ -f "$BUNDLE" ] || { echo "no bundle at $BUNDLE — run ./gradlew centralBundle first" >&2; exit 2; }
 
 FILES=$(unzip -Z1 "$BUNDLE")
@@ -32,6 +39,17 @@ DEPLOYABLE=$(printf '%s\n' "$FILES" | grep -v '/$' | grep -vE '\.(asc|md5|sha1|s
 problems=0
 
 note() { printf '  %s\n' "$1"; problems=$((problems + 1)); }
+
+digest_of() { openssl dgst "-$1" -r "$2" | cut -d ' ' -f 1; }
+
+# Read from gpg's status lines, not from its exit code, which is 0 also for a signature made
+# with a key that has expired: that one is EXPKEYSIG where a good one is GOODSIG. The last
+# field of VALIDSIG is the fingerprint of the primary key.
+signed_by_release_key() {
+    status=$(gpg --batch --status-fd 1 --verify "$1.asc" "$1" 2>/dev/null || true)
+    printf '%s\n' "$status" | grep -q '^\[GNUPG:\] GOODSIG ' || return 1
+    printf '%s\n' "$status" | grep -q "^\[GNUPG:\] VALIDSIG .* $RELEASE_KEY\$"
+}
 
 echo "Bundle: $BUNDLE"
 echo "Expected version: $VERSION"
@@ -55,14 +73,27 @@ done <<EOF
 $DEPLOYABLE
 EOF
 
-# 2. Signature and both checksums for every deployable file. Derived from the bundle: a new
-#    artifact type has to be added to check 1, and is then covered here.
-echo "2. .asc, .md5 and .sha1 for every artifact"
+# 2. A signature by the release key and both checksums for every deployable file, verified and
+#    not only present. Derived from the bundle: a new artifact type has to be added to check 1,
+#    and is then covered here.
+echo "2. .asc by the release key, .md5 and .sha1 of every artifact"
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+unzip -q "$BUNDLE" -d "$WORK"
 while IFS= read -r f; do
     [ -n "$f" ] || continue
-    for ext in asc md5 sha1; do
-        printf '%s\n' "$FILES" | grep -qxF "$f.$ext" || note "missing: $f.$ext"
+    for algorithm in md5 sha1; do
+        if [ ! -f "$WORK/$f.$algorithm" ]; then
+            note "missing: $f.$algorithm"
+        elif [ "$(tr -d '[:space:]' < "$WORK/$f.$algorithm")" != "$(digest_of "$algorithm" "$WORK/$f")" ]; then
+            note "wrong checksum: $f.$algorithm"
+        fi
     done
+    if [ ! -f "$WORK/$f.asc" ]; then
+        note "missing: $f.asc"
+    elif ! signed_by_release_key "$WORK/$f"; then
+        note "no valid signature by the release key: $f.asc"
+    fi
 done <<EOF
 $DEPLOYABLE
 EOF
@@ -76,13 +107,20 @@ done <<EOF
 $(printf '%s\n' "$FILES" | grep -E 'demo-checkout|test-fixtures' || true)
 EOF
 
-# 4. Exactly the modules meant for release: none missing, none extra. A module that is in the
-#    build but not in EXPECTED_MODULES stops the upload here instead of becoming part of an
+# 4. Exactly the modules meant for release, each with its five files: none missing, none extra.
+#    A module that is in the build but not in EXPECTED_MODULES stops the upload here instead of becoming part of an
 #    immutable version nobody decided to ship.
 echo "4. exactly the released modules: $EXPECTED_MODULES"
 PRESENT=$(printf '%s\n' "$DEPLOYABLE" | sed -n 's#^dev/zilath/\([^/]*\)/.*#\1#p' | sort -u)
 for m in $EXPECTED_MODULES; do
-    printf '%s\n' "$PRESENT" | grep -qxF "$m" || note "missing module: $m"
+    if ! printf '%s\n' "$PRESENT" | grep -qxF "$m"; then
+        note "missing module: $m"
+        continue
+    fi
+    for suffix in .jar -sources.jar -javadoc.jar .pom .module; do
+        f="dev/zilath/$m/$VERSION/$m-$VERSION$suffix"
+        printf '%s\n' "$DEPLOYABLE" | grep -qxF "$f" || note "missing: $f"
+    done
 done
 while IFS= read -r m; do
     [ -n "$m" ] || continue
@@ -102,7 +140,7 @@ COUNT=$(printf '%s\n' "$DEPLOYABLE" | grep -c . || true)
 [ "$COUNT" -gt 0 ] || note "the bundle contains no deployable artifact at all"
 
 if [ "$problems" -eq 0 ]; then
-    echo "OK — $COUNT artifacts, all of $VERSION, all signed and checksummed, from the released modules only."
+    echo "OK — $COUNT artifacts, all of $VERSION, signed by the release key, checksums verified, from the released modules only."
     exit 0
 fi
 echo "$problems problem(s). Do not upload: nothing above is fixable after the fact."
