@@ -367,9 +367,13 @@ private class MultipazDocument(
                     MdocPhrases.ISSUER_CERTIFICATE,
                     "Issuer certificate chain validation failed",
                     "DS certificate does not have digitalSignature key usage",
-                    "MSO signed date is outside DS certificate validity period",
                     "COSE x5t cannot appear",
                     "Invalid x5t header",
+                ) +
+                failures(
+                    RejectionReason.INVALID_ISSUER_SIGNATURE,
+                    MdocPhrases.SIGNED_OUTSIDE_CERTIFICATE,
+                    "MSO signed date is outside DS certificate validity period",
                 ) +
                 failures(RejectionReason.NOT_YET_VALID, MdocPhrases.NOT_YET_VALID, "MSO is not yet valid") +
                 failures(RejectionReason.EXPIRED, MdocPhrases.EXPIRED, "MSO is not valid anymore") +

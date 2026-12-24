@@ -351,8 +351,10 @@ class MdocCredentialVerifierTest {
                 wallet.deviceResponse(binding, nonce, issuerAlgorithm = (-35).toDataItem()),
                 TestWallet(EcCurve.P384).deviceResponse(binding, nonce, issuerAlgorithm = (-7).toDataItem()),
                 TestWallet(EcCurve.P521).deviceResponse(binding, nonce, issuerAlgorithm = (-35).toDataItem()),
-                // ESP256, the fully specified form of ES256, and EdDSA: valid COSE, not on the list.
-                wallet.deviceResponse(binding, nonce, issuerAlgorithm = (-9).toDataItem()),
+                // The fully specified forms of RFC 9864 name their curve, and EdDSA is not on the list.
+                wallet.deviceResponse(binding, nonce, issuerAlgorithm = (-51).toDataItem()),
+                TestWallet(EcCurve.P384).deviceResponse(binding, nonce, issuerAlgorithm = (-9).toDataItem()),
+                TestWallet(EcCurve.P521).deviceResponse(binding, nonce, issuerAlgorithm = (-51).toDataItem()),
                 TestWallet(EcCurve.ED25519).deviceResponse(binding, nonce, issuerAlgorithm = (-8).toDataItem()),
                 wallet.deviceResponse(binding, nonce, issuerAlgorithm = null),
                 wallet.deviceResponse(binding, nonce, issuerAlgorithm = Tstr("ES256")),
@@ -444,7 +446,7 @@ class MdocCredentialVerifierTest {
             listOf(
                 wallet.deviceResponse(binding, nonce, deviceAlgorithm = (-35).toDataItem()),
                 wallet.deviceResponse(binding, nonce, deviceCurve = EcCurve.P384, deviceAlgorithm = (-7).toDataItem()),
-                wallet.deviceResponse(binding, nonce, deviceAlgorithm = (-9).toDataItem()),
+                wallet.deviceResponse(binding, nonce, deviceAlgorithm = (-51).toDataItem()),
                 wallet.deviceResponse(binding, nonce, deviceAlgorithm = Uint(ULong.MAX_VALUE - 6UL)),
                 wallet.deviceResponse(binding, nonce, deviceAlgorithm = null),
                 wallet.deviceResponse(

@@ -58,6 +58,7 @@ internal object MdocPhrases {
     const val OTHER_KEY = "the signer's key is not one of the trusted issuer's"
     const val ISSUER_SIGNATURE = "issuer signature does not verify"
     const val ISSUER_CERTIFICATE = "the issuer's certificate chain is not one its signature can rest on"
+    const val SIGNED_OUTSIDE_CERTIFICATE = "the document is dated outside the validity of its signer's certificate"
     const val NOT_YET_VALID = "credential is not yet valid"
     const val EXPIRED = "credential is expired"
     const val DEVICE_SIGNATURE = "device signature does not verify for this request"
