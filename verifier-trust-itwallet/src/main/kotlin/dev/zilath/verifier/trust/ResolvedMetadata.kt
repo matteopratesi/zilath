@@ -44,17 +44,25 @@ internal fun credentialKeysOf(issuerMetadata: Map<*, *>?): List<JWK> {
 /**
  * Whether the published [key] may verify a credential: not one whose `use` is other than `sig`
  * (OID-FED 1.0 §5.2.1 requires `use` where signing and encryption keys share a set), whose
- * `key_ops` lack `verify`, or that is `revoked` with the reason `compromised`. `exp`, `nbf` and
+ * `key_ops` is not a list, or lists operations of which none is `sign` or `verify`, or that is
+ * `revoked` with the reason `compromised`. `sign` and an empty list are let through: a public key
+ * derived from a private one is published with them. `exp`, `nbf` and
  * the other reasons for revocation are not looked at: a long-lived credential signed while the
  * key was good stays valid.
  */
 private fun maySignCredentials(key: Any?): Boolean {
     val entry = key as? Map<*, *> ?: return false
-    val operations = entry["key_ops"]
     return (entry["use"] == null || entry["use"] == "sig") &&
-        (operations == null || (operations as? List<*>)?.contains("verify") == true) &&
+        allowsSignatures(entry["key_ops"]) &&
         (entry["revoked"] as? Map<*, *>)?.get("reason") != "compromised"
 }
+
+private fun allowsSignatures(operations: Any?): Boolean =
+    when (operations) {
+        null -> true
+        is List<*> -> operations.isEmpty() || "sign" in operations || "verify" in operations
+        else -> false
+    }
 
 /**
  * The credential types the leaf may issue: the `vct` of every SD-JWT entry (`dc+sd-jwt`,

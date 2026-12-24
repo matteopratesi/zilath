@@ -24,6 +24,7 @@ import eu.europa.ec.eudi.sdjwt.vc.ClaimPathElement
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -119,10 +120,13 @@ internal fun recreateClaimsOf(
  * The EUDI library's own recreation, reading the payload as the text the issuer signed.
  * Its Nimbus flavour reads Nimbus's claims set, which holds a number beyond 64 bits or about
  * 17 digits as a `Double`: the application would get another number than the one signed.
+ *
+ * A top-level `"_sd": null` is left out: it names no digest, and the library refuses it.
  */
 private val SIGNED_TEXT_OPS =
     SdJwtPresentationOps<SignedJWT> { jwt ->
-        Json.parseToJsonElement(jwt.parsedParts[1].decodeToString()).jsonObject
+        val payload = Json.parseToJsonElement(jwt.parsedParts[1].decodeToString()).jsonObject
+        if (payload["_sd"] is JsonNull) JsonObject(payload - "_sd") else payload
     }
 
 /**

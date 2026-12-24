@@ -16,14 +16,17 @@
  */
 package dev.zilath.verifier.core
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Test
 import java.math.BigDecimal
 import java.math.BigInteger
+import java.time.Duration
 
 /** The claims reach the application as the issuer signed them, and `values` compares them as JSON. */
 class HandedOverClaimsTest {
@@ -64,6 +67,32 @@ class HandedOverClaimsTest {
         val compact = TestVectors.handMade(payload = mapOf("middle_name" to null, "given_name" to "Ada"))
         val result = verify(compact, requested("middle_name")) as VerificationResult.Verified
         assertThat(result.claims.claims["middle_name"]).isEqualTo(JsonNull)
+    }
+
+    @Test
+    fun `a null _sd names no digest and refuses nobody`() {
+        val compact = TestVectors.handMade(payload = mapOf("_sd" to null, "given_name" to "Ada"))
+        assertThat(claimOf(compact, "given_name")).isEqualTo("Ada")
+    }
+
+    @Test
+    fun `a number of any length is compared in bounded time`() {
+        val long = Json.parseToJsonElement("9".repeat(2_000_000)) as JsonPrimitive
+        assertTimeoutPreemptively(Duration.ofSeconds(5)) {
+            assertThat(equalsInJson(JsonPrimitive("18"), long)).isFalse()
+            assertThat(equalsInJson(JsonPrimitive(18), long)).isFalse()
+            assertThat(equalsInJson(long, JsonPrimitive(18))).isFalse()
+            assertThat(equalsInJson(JsonPrimitive(true), long)).isFalse()
+            assertThat(equalsInJson(long, long)).isTrue()
+        }
+    }
+
+    @Test
+    fun `numbers are read up to a thousand characters`() {
+        val atLimit = Json.parseToJsonElement("1" + "0".repeat(999)) as JsonPrimitive
+        val beyond = Json.parseToJsonElement("1" + "0".repeat(1000)) as JsonPrimitive
+        assertThat(equalsInJson(Json.parseToJsonElement("1E999") as JsonPrimitive, atLimit)).isTrue()
+        assertThat(equalsInJson(Json.parseToJsonElement("1E1000") as JsonPrimitive, beyond)).isFalse()
     }
 
     @Test

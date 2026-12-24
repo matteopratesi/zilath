@@ -17,23 +17,41 @@
 package dev.zilath.verifier.core
 
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
-import java.math.BigDecimal
+import kotlinx.serialization.json.booleanOrNull
 
 /**
  * Equality in type and value, as §6.3 asks: true is not "true" and 1 is not "1", while two
  * numbers are equal however they are written, 18 and 18.0, 100 and 1E2.
+ *
+ * A number written in more than [MAX_NUMBER_LENGTH] characters equals only the same text:
+ * reading a number takes time with the square of its digits.
  */
 internal fun equalsInJson(
     value: JsonPrimitive,
     element: JsonElement,
 ): Boolean {
     if (value == element) return true
-    val number = numberOf(value)
-    val other = (element as? JsonPrimitive)?.let(::numberOf)
+    val other = element as? JsonPrimitive
+    return other != null && mayBeRead(value) && mayBeRead(other) && areSameNumber(value.content, other.content)
+}
+
+/** Whether the two texts are numbers, and the same one; false for an absurd exponent. */
+private fun areSameNumber(
+    first: String,
+    second: String,
+): Boolean {
+    val number = first.toBigDecimalOrNull()
+    val other = second.toBigDecimalOrNull()
     return number != null && other != null && number.compareTo(other) == 0
 }
 
-/** The number [primitive] is, or null: for a string, a boolean, a null and an absurd exponent. */
-private fun numberOf(primitive: JsonPrimitive): BigDecimal? =
-    primitive.takeUnless { it.isString }?.content?.toBigDecimalOrNull()
+/** Whether [primitive] is worth reading as a number: no string, boolean or null is one. */
+private fun mayBeRead(primitive: JsonPrimitive): Boolean =
+    !primitive.isString &&
+        primitive !is JsonNull &&
+        primitive.booleanOrNull == null &&
+        primitive.content.length <= MAX_NUMBER_LENGTH
+
+private const val MAX_NUMBER_LENGTH = 1000

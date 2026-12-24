@@ -83,4 +83,22 @@ class CredentialKeyUseTest {
         assertThat(trustedKeyIds(decision))
             .containsExactly(issuerKid, "verify", "expired", "superseded", "unexplained")
     }
+
+    @Test
+    fun `a public key listed for sign, or for nothing, still verifies credentials`() {
+        // What an export of the public half of a signing key can carry.
+        val decision =
+            decide(
+                key("sign", "key_ops" to listOf("sign")),
+                key("sign-sig", "use" to "sig", "key_ops" to listOf("sign")),
+                key("empty", "key_ops" to emptyList<String>()),
+            )
+        assertThat(trustedKeyIds(decision)).containsExactly("sign", "sign-sig", "empty")
+    }
+
+    @Test
+    fun `a key whose key_ops is not a list verifies no credential`() {
+        assertThat(untrustedReason(decide(key("text", "key_ops" to "verify"))))
+            .contains("no credential signing keys")
+    }
 }
