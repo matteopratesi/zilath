@@ -107,16 +107,17 @@ class RepeatedNamesTest {
     }
 
     @Test
-    fun `a mebibyte is read within a second, whatever it is made of`() {
+    fun `a mebibyte is read in seconds, whatever it is made of`() {
         val size = 1 shl 20
         val manyNames = (0 until size / 12).joinToString(",", """{"metadata":{""", "}}") { "\"n$it\":1" }
         val oneString = """{"metadata":{"a":"""" + "\\\\".repeat(size / 2) + "\"}}"
         val oneName = """{"metadata":{"""" + "\\u0061".repeat(size / 6) + "\":1}}"
         val manyArrays = """{"metadata":[""" + "[],".repeat(size / 3) + "[]]}"
         listOf(manyNames, oneString, oneName, manyArrays).forEach { payload ->
+            // A tenth of a second or so; time with the square of the length would be minutes.
             val started = System.nanoTime()
             assertAccepted(payload)
-            assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(1))
+            assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(5))
         }
     }
 

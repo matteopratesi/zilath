@@ -96,9 +96,9 @@ private fun verifyTopDown(
  * The anchor's entity configuration, fetched while resolving a chain online, checked with
  * the configured keys BEFORE its `federation_fetch_endpoint` is used.
  *
- * What is asked of an intermediate's configuration is in
- * [requireGenuineIntermediateConfiguration]; the anchor's keys are known out-of-band. It
- * used to be taken as served: whoever could answer for the anchor's well-known URL (a
+ * Those keys are known out-of-band; what is asked of an intermediate's configuration, whose
+ * keys are not, is in [requireGenuineIntermediateConfiguration]. The anchor's used to be
+ * taken as served: whoever could answer for its well-known URL (a
  * proxying fetcher, an interposed name or certificate) pointed the library at a fetch
  * endpoint of their choosing, and the forgery surfaced only when the statement from there
  * failed to verify, after the request had been made.
