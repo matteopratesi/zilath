@@ -11,6 +11,19 @@ plugins {
 subprojects {
     group = "dev.zilath"
     version = "0.7.0-SNAPSHOT"
+
+    // The javadoc jars are signed and published, so nothing in them may depend on what a server
+    // answers during the build: by default Dokka downloads the package lists of the JDK and of
+    // the Kotlin library to link their names, from outside the checksums of
+    // gradle/verification-metadata.xml.
+    pluginManager.withPlugin("org.jetbrains.dokka") {
+        extensions.configure<org.jetbrains.dokka.gradle.DokkaExtension> {
+            dokkaSourceSets.configureEach {
+                enableJdkDocumentationLink.set(false)
+                enableKotlinStdLibDocumentationLink.set(false)
+            }
+        }
+    }
 }
 
 // Maven Central publishing for the library modules. Produces artifacts
