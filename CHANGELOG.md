@@ -47,9 +47,8 @@ The low findings of the review 0.6.0 came out of. Some of it refuses more, some 
 ### Security — what the verifiers now refuse
 
 - **Keys an issuer does not publish for signing.** A credential no longer verifies with a key whose
-  `use` is not `sig`, whose `key_ops` name neither `verify` nor `sign`, or that is `revoked` as
-  `compromised`. One that
-  expired or was superseded still verifies what it signed.
+  `use` is not `sig`, whose `key_ops`, if it lists any, name neither `verify` nor `sign`, or that is
+  `revoked` as `compromised`. One that expired or was superseded still verifies what it signed.
 - **A trust chain through an intermediate whose own configuration is expired**, or does not verify
   with a key of its own `jwks`, as OpenID Federation 1.0 §3.2 asks. It says where to ask for
   statements and who its superiors are, and was used without being checked; the statements
@@ -62,7 +61,9 @@ The low findings of the review 0.6.0 came out of. Some of it refuses more, some 
 - **In an SD-JWT VC**: a key binding whose `exp` is past or whose `nbf` is to come by more than
   `keyBindingMaxAge`; a `cnf.jwk` published with its private part, with which anyone could sign; a
   claim to hand over that still holds a `_sd` or a `...` member (`DISCLOSURE_TAMPERED`); an RSA
-  signature shorter than the key's modulus, whichever security provider the JVM has first.
+  signature shorter than the key's modulus, whichever security provider the JVM has first; a digest
+  that stands twice, also in an array directly inside another (`DISCLOSURE_TAMPERED`): repeated at
+  each level, 16 KB from an issuer trusted for the type kept a thread busy for over 20 seconds.
 - **In an mdoc**: a map key that is a string of indefinite length, which could hide one name behind
   another; below a listed CA, a certificate signed with MD2, MD4, MD5 or SHA-1 or with an RSA key
   under 2048 bits, whatever the JVM's security properties say; a chain entry that is not DER. One
@@ -86,6 +87,8 @@ The low findings of the review 0.6.0 came out of. Some of it refuses more, some 
   longer untrusted for that. A statement about it may last `maxStatementLifetime` and the minute of
   clock skew: the production anchor's lasts the default exactly, and one second more refused every
   issuer under it.
+- **An issuer key whose `key_ops` name, beside `verify` or `sign`, an operation nobody registered.**
+  RFC 7517 allows one, and the key was dropped.
 - **A federation or a status list server that compresses its answer with gzip** although it was
   asked not to. The size limit and the deadline hold for what comes out as well.
 - **A status list token up to a minute past its `exp`**: with a clock a little ahead, every holder
@@ -115,7 +118,8 @@ The low findings of the review 0.6.0 came out of. Some of it refuses more, some 
 - The sweep of the in-memory store goes on after an `OutOfMemoryError`, which used to end it, and past
   an entry it fails on, which used to fail the call that had started it.
 - A failed `metadata_policy` names the entity type and the parameter, and a statement that lasts too
-  long the limit it broke; an mdoc dated outside its signer's certificate has a `detail` of its own.
+  long the limit it broke; an mdoc dated outside its signer's certificate has a `detail` of its own,
+  and so has a trust anchor that signs with a key you have not configured.
 - The entity configuration and `client_metadata` publish keys without their `key_ops`, so a key
   exported by WebCrypto works. It was published as it was, for an operation only its private half
   can do.

@@ -120,6 +120,21 @@ class IntermediateConfigurationTest {
     }
 
     @Test
+    fun `an anchor that signs with a key not configured is told apart from any other statement`() {
+        val renewed =
+            signedStatement(otherKey, ANCHOR_ID, ANCHOR_ID) {
+                claim("jwks", jwksClaim(otherKey))
+                claim(
+                    "metadata",
+                    mapOf("federation_entity" to mapOf("federation_fetch_endpoint" to "$ANCHOR_ID/fetch")),
+                )
+            }
+        val federation = federation(intermediateConfiguration()).publishes(ANCHOR_ID, renewed)
+        assertThat(untrustedReason(evaluatorOver(federation).evaluate(inputFor())))
+            .isEqualTo("the trust anchor's entity configuration is signed with a key that is not configured")
+    }
+
+    @Test
     fun `an expired or not yet valid intermediate configuration is refused`() {
         assertRefused(intermediateConfiguration(expiresIn = -120), "expired")
         assertRefused(intermediateConfiguration(issuedAt = 120), "not yet valid")
