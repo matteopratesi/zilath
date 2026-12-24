@@ -36,10 +36,13 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.context.properties.EnableConfigurationProperties
+import org.springframework.boot.web.servlet.FilterRegistrationBean
+import org.springframework.boot.webmvc.autoconfigure.DispatcherServletPath
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Condition
 import org.springframework.context.annotation.ConditionContext
 import org.springframework.context.annotation.Conditional
+import org.springframework.core.Ordered
 import org.springframework.core.type.AnnotatedTypeMetadata
 import java.time.Clock
 
@@ -162,6 +165,25 @@ class OpenId4VpAutoConfiguration {
     @ConditionalOnBean(VerificationFlow::class)
     @ConditionalOnMissingBean
     fun openId4VpController(flow: VerificationFlow): OpenId4VpController = OpenId4VpController(flow)
+
+    /**
+     * Refuses a multipart body on the wallet endpoints before anything reads it, see
+     * [MultipartRefusalFilter]. The paths follow `spring.mvc.servlet.path`; the servlet
+     * context path is the container's to apply.
+     */
+    @Bean
+    @ConditionalOnBean(VerificationFlow::class)
+    @ConditionalOnMissingBean(name = ["openId4VpMultipartFilter"])
+    fun openId4VpMultipartFilter(servletPaths: ObjectProvider<DispatcherServletPath>): FilterRegistrationBean<*> {
+        val servletPath = servletPaths.getIfAvailable()
+        val patterns =
+            listOf("/openid4vp/request/*", "/openid4vp/response/*")
+                .map { servletPath?.getRelativePath(it) ?: it }
+        return FilterRegistrationBean(MultipartRefusalFilter()).apply {
+            urlPatterns = patterns
+            order = Ordered.HIGHEST_PRECEDENCE
+        }
+    }
 
     /**
      * Publishes the entity configuration of the federation identity
