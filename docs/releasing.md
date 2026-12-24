@@ -260,7 +260,7 @@ available everywhere and `GPG_TTY` is what this file assumes.
    reversible.
 
    ```sh
-   ./scripts/verify-bundle.sh 0.5.0     # the version you are releasing
+   ./scripts/verify-bundle.sh 0.6.0     # the version you are releasing
    ```
 
    It checks four things and **exits non-zero** if any fails, because a check that only
@@ -277,8 +277,8 @@ available everywhere and `GPG_TTY` is what this file assumes.
      together: shipping a module for the first time means editing both, which is the
      decision to ship it.
 
-   On a bundle that is fine it prints one line. On a bundle that is not, it prints what is
-   wrong and refuses — and nothing it reports is fixable after an upload. To eyeball the
+   On a bundle that is fine it ends with one `OK` line. On a bundle that is not, it prints what
+   is wrong and refuses — and nothing it reports is fixable after an upload. To eyeball the
    contents yourself as well: `unzip -l build/central/zilath-central-bundle.zip`.
 
 5. **Upload.** Either drop the zip in the Portal's *Publish* page, or use the API with the
@@ -348,7 +348,7 @@ available everywhere and `GPG_TTY` is what this file assumes.
 | `verifier-openid4vp` | yes — without its test fixtures, the store contract test among them |
 | `verifier-trust-itwallet` | yes |
 | `verifier-spring-boot-starter` | yes |
-| `verifier-mdoc` | not yet — built and checked with every build, released only when this row and `EXPECTED_MODULES` in `scripts/verify-bundle.sh` say so |
+| `verifier-mdoc` | yes, since 0.6.0 |
 | `demo-checkout` | no — an application, not an artifact to depend on |
 
 The test fixtures of `verifier-core` are deliberately excluded: they were written for our own

@@ -156,9 +156,13 @@ are not bugs; a report about them will be closed with a pointer here.
    untrusted. Nor is a refused lookup: another superior is tried, never the carried chain.
    After an issuer changes its federation key, an outage of both it and its superior leaves its
    earlier credentials untrusted until the superior answers. With `offlineFallback`,
-   `maxEvaluationTime` must leave room for one timeout of the fetcher for each host that does
-   not answer, those of the other superiors listed along the chain included: the default covers
-   an issuer under one intermediate with no other superior.
+   `maxEvaluationTime` must leave room for the time the documents that arrive take, and for one
+   timeout of the fetcher for each that does not, those of the other superiors listed along the
+   chain included; two entities on one host count twice. With the fetcher's default timeout, the
+   default covers an issuer under one intermediate with no other superior, when the documents
+   that arrive take less than ten seconds in all. More time does not raise the limit of 12
+   fetches, or of one walk of `maxChainLength` when that takes more: an evaluation that needs
+   others leaves the issuer untrusted.
 5. **An age verification is about whoever answered, who may not be your customer.** First, what
    it says of them is in the claim and not in the outcome: `Verified` means that the document
    is genuine and answers this request, `age_over_18` may be `false`, and the application must let

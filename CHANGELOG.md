@@ -8,15 +8,25 @@ Until 1.0.0 the public API may change between minor versions. Anything that chan
 verifier accepts or rejects is called out explicitly, because that is the kind of change
 that can silently let something through.
 
-## [Unreleased]
+## [0.6.0] — 2026-12-24
+
+Age verification: a second flow, for a Proof of Age under the EU Age Verification Profile, and
+`verifier-mdoc`, the module that verifies the mdoc it comes in. And the fixes of a security review
+of the whole library.
+
+A minor, not a patch: code compiled against 0.5.0 must be recompiled, and a `TransactionStore`
+may need room for longer ids (**Breaking**). Most of **Security** reaches whoever verifies SD-JWT
+VC credentials alone, and **an application that uses `HttpDocumentFetcher` or
+`HttpFederationFetcher` should move to this release**. How to upgrade several nodes is under
+**Changed**, with the signed response.
 
 ### Breaking
 
 - `MdocRequestBinding`, and `VerificationContext.mdocBinding` as its last parameter, with
   the default `null`. **Source-compatible for Kotlin calls to the constructor and `copy`, not
   for a saved constructor reference, and not binary-compatible**: the new parameter changes
-  the constructor, `copy` and `component10` of `VerificationContext`, so code compiled against
-  0.5.0 must be recompiled, as it had to for 0.4.0's new parameters.
+  the constructor and `copy` of `VerificationContext` and adds `component10`, so code compiled
+  against 0.5.0 must be recompiled, as it had to for 0.4.0's new parameters.
   Kotlin source that calls the constructor or `copy` compiles as it did. A saved reference to
   the constructor (`::VerificationContext`) does not: its type now has ten parameters, so
   calling it with nine no longer compiles and must pass the new argument. Java source that calls
@@ -147,9 +157,9 @@ With `offlineFallback`, off by default:
   issuer changed superior is accepted.
 - **A trust evaluation starts no fetch after `maxEvaluationTime`** and makes 12 at most, or as many
   as one walk of `maxChainLength` takes when that is more. It had no limit of its own. The default
-  leaves room for three hosts that each keep the library's fetcher waiting to the end; an issuer
-  behind more of them, the other superiors it lists included, is refused, where it was trusted
-  later.
+  leaves room for three documents that each keep the library's fetcher waiting to the end of its
+  default 10 seconds, on one host or on several, when the others arrive quickly; an issuer behind
+  more of them, the other superiors it lists included, is refused, where it was trusted later.
 - **The anchor configuration that may close a `trust_chain` is held to its shape only**: nothing in
   it is used, and checking its signature refused chains made before the anchor changed its key.
 - **The entity configuration publishes `authorization_signed_response_alg`** (`ES256`), and
@@ -160,27 +170,24 @@ With `offlineFallback`, off by default:
   response is bound by the key it is encrypted to, its `state` and the key binding inside it.
   Version 0.5.0 cannot read such a response. Upgrade together every node that receives
   responses, or serve the old entity configuration until the last one is upgraded: a signed
-  response that reaches a node of 0.5.0 is refused and its transaction spent.
-- **The starter moves to Spring Boot 4.1.4**, which manages Spring Framework 7.0.12 and Tomcat
-  11.0.30, past the advisories published since Spring Boot 4.1.1; its Gradle constraints on
-  Tomcat are gone. Those on Jackson stay, at 3.1.10: Spring Boot 4.1.4 manages 3.1.9, and
-  GHSA-qfgh-52x5-cx93, in `jackson-core`, is fixed in 3.1.10. **An application that takes its
-  versions from Spring Boot's dependency management has to move to 4.1.4 and raise Jackson
-  itself.** The other modules contain neither Tomcat nor Jackson.
+  response that reaches a node of 0.5.0 is refused and its transaction spent. The same holds for
+  going back to 0.5.0: put the old entity configuration back first, and keep the upgraded nodes
+  receiving responses until the new one has expired (`statementValidity`), since a wallet may hold
+  it that long, and the transactions open by then have finished.
 
 ### Added
 
 - `UnusableUrlException` and `LookupSlotsTakenException`, both `IOException`s, for the two refusals
   of `HttpDocumentFetcher` that say nothing about the server.
 - `verifier-mdoc`, a new module for ISO/IEC 18013-5 mdoc verification, with Multipaz 0.103.0 as
-  the one new dependency. `MdocCredentialVerifier` verifies a DeviceResponse with one document,
-  presented over OpenID4VP, and hands over the requested elements the issuer signed and nothing
-  else. `X509TrustAnchor` and `X509TrustEvaluator` are issuer trust by path validation to a
+  the one new direct dependency. `MdocCredentialVerifier` verifies a DeviceResponse with one
+  document, presented over OpenID4VP, and hands over the requested elements the issuer signed and
+  nothing else. `X509TrustAnchor` and `X509TrustEvaluator` are issuer trust by path validation to a
   configured list of certificates, which holds a path to the path length and the name
   constraints of the certificate it ends at. What a response may cost before its issuer is
   trusted is bounded: 8 certificates, 32 levels of CBOR, 32 labels in a COSE header or key, no
   array, map or tag as a map key. A document with a `status` is rejected, since no status is
-  checked for an mdoc yet. **Not released**: the module is not part of any published version.
+  checked for an mdoc yet.
 - `PresentationRequest` accepts a DCQL query for an mdoc (`mso_mdoc`), which it used to refuse.
   Such a query must have a `meta.doctype_value` and `claims`, each path a namespace and an
   element; `intent_to_retain: true` is refused. New: `credentialFormat()`, `expectedDocType()`,
@@ -197,6 +204,26 @@ With `offlineFallback`, off by default:
   `TransactionStore`, and each answers for its own transactions only. An application of the Spring
   starter declares it with `@Bean(defaultCandidate = false)`: as a plain bean it would take the
   place of the starter's own flow.
+
+### Fixed
+
+- `verify-bundle.sh` takes only artifacts of exactly the version it is given, by their whole path.
+  It looked for that version anywhere in the file name, so 0.6.0-SNAPSHOT passed for 0.6.0; no
+  release was affected, since the bundle task refuses a snapshot.
+- The documentation, reread against the code for this release. The corrections that matter to
+  whoever runs the library are in `docs/privacy-by-design.md`: the starter's log keeps the reason
+  and the `detail` of a rejection past the transaction's expiry; a response encrypted to the
+  optional static `responseEncryptionKey` can be read by whoever steals that key later; and no
+  setting accepts a status list signed by a third party, as the document used to suggest.
+
+### Dependencies
+
+- **The starter moves to Spring Boot 4.1.4**, which manages Spring Framework 7.0.12 and Tomcat
+  11.0.30, past the advisories published since Spring Boot 4.1.1; its Gradle constraints on
+  Tomcat are gone. Those on Jackson stay, at 3.1.10: Spring Boot 4.1.4 manages 3.1.9, and
+  GHSA-qfgh-52x5-cx93, in `jackson-core`, is fixed in 3.1.10. **An application that takes its
+  versions from Spring Boot's dependency management has to move to 4.1.4 and raise Jackson
+  itself.** The other modules contain neither Tomcat nor Jackson.
 
 ## [0.5.0] — 2026-10-16
 
