@@ -68,13 +68,13 @@ accept it once, and pass `expectedVcts` and `requestedClaims`; or use a flow.
 
 ```kotlin
 dependencies {
-    implementation("dev.zilath:verifier-spring-boot-starter:0.6.0")
-    implementation("dev.zilath:verifier-trust-itwallet:0.6.0")
+    implementation("dev.zilath:verifier-spring-boot-starter:0.7.0")
+    implementation("dev.zilath:verifier-trust-itwallet:0.7.0")
 }
 ```
 
 This README, `SECURITY.md` and `docs/` describe the `main` branch: what the release above does not
-have yet is under `[Unreleased]` in the [changelog](CHANGELOG.md).
+have yet, if anything, is under `[Unreleased]` in the [changelog](CHANGELOG.md).
 
 Artifacts are signed with key
 [`6A20 7A58 428B C47B A9AC 0029 392A BDC1 40E3 041A`](https://keys.openpgp.org/search?q=6A207A58428BC47BA9AC0029392ABDC140E3041A).
@@ -83,6 +83,17 @@ Artifacts are signed with key
 versions, and the [changelog](CHANGELOG.md) calls out separately every change that alters
 what a verifier accepts or rejects — those are the ones that can quietly let something
 through.
+
+Coming from **0.6.0**: recompile. `FederationTrustEvaluator`, `IssuerTrustInput`,
+`RpFederationConfig` and the starter's `Federation` gained parameters, each with a default:
+Kotlin sources compile as they did, Java sources have to pass them, and binaries do not link.
+A configuration that 0.6.0 took can now stop the application at startup: a request, response or
+callback base that is not `https` (plain `http` is taken for the loopback only, `myapp://` never),
+a blank client id, a key whose `key_ops` rule out its use. A DCQL query with a member OpenID4VP
+1.0 does not define is refused when the request is built. Code that builds an `IssuerTrustInput` for `X509TrustEvaluator` sets
+`format = CredentialFormat.MDOC`. If your list of mdoc issuers has both a CA and a signer it
+certifies, the signer is now trusted for the document types of both. The changelog's 0.7.0 section
+has the details, and what the verifiers newly refuse or accept.
 
 Coming from **0.5.0**: recompile. `VerificationContext` gained a tenth parameter, with a
 default: Kotlin sources that call its constructor or `copy` compile as they did, Java
@@ -163,8 +174,8 @@ not show: [SECURITY.md](SECURITY.md#production-readiness)).
 
 ```kotlin
 dependencies {
-    implementation("dev.zilath:verifier-openid4vp:0.6.0") // the starter brings it
-    implementation("dev.zilath:verifier-mdoc:0.6.0")
+    implementation("dev.zilath:verifier-openid4vp:0.7.0") // the starter brings it
+    implementation("dev.zilath:verifier-mdoc:0.7.0")
 }
 ```
 
@@ -196,8 +207,8 @@ fun isOver18(outcome: FlowOutcome): Boolean =
 The endpoint is the application's: a `POST` to `/age/response/{id}` with a form body, which goes to
 `flow.handleWalletResponse(TransactionId(id), DirectPostBody(form))`. If the application takes no
 file uploads, set `spring.servlet.multipart.enabled=false`: Spring reads a multipart body before it
-looks at what the endpoint accepts, and the container writes its parts to temporary files (from
-0.7.0 the starter refuses one, on its own endpoints only). Answer the wallet in JSON: 200 and `{}`
+looks at what the endpoint accepts, and the container writes its parts to temporary files (the
+starter refuses one, on its own endpoints only). Answer the wallet in JSON: 200 and `{}`
 for `Verified`, whatever the age, and for `WalletErrorAcknowledged`; for anything else 400, with a
 sentence for the user that is always the same, never the `detail`. The checkout reads the outcome
 with `awaitOutcome(started.id, started.pollToken)`. `handleWalletResponse` blocks the calling thread
@@ -219,9 +230,8 @@ trust and status, each bounded by the fetcher's total timeout, 10 s by default w
   inject it by name (`@Qualifier`). As a plain bean it is a `VerificationFlow` like any other, and
   the starter would step back and serve its own endpoints with it. Build its verifier and its
   trust evaluator inside that method too: as plain beans they can end up, with no error, in the
-  starter's flow, which would then refuse every SD-JWT VC or, with a trust evaluator of your own
-  (in 0.6.0 with `X509TrustEvaluator` too), trust the issuers of the age documents for them. The
-  response path must not be the starter's
+  starter's flow, which would then refuse every SD-JWT VC or, with a trust evaluator of your own,
+  trust the issuers of the age documents for them. The response path must not be the starter's
   `/openid4vp/response`, and with Spring Security it needs what the wallet endpoints
   [below](#with-spring-security) need.
 
@@ -297,9 +307,8 @@ Why this shape:
 - `/.well-known/openid-federation` is the relying party's entity configuration, which the
   starter serves when `zilath.openid4vp.federation.entity-id` is set (and refuses to start
   if the relying party configuration then has no federation identity). Federations and
-  wallets read it anonymously. IT-Wallet 1.4.7 requires `policy_uri` and `logo_uri` in it: from
-  0.7.0, set `federation.policy-uri` and `federation.logo-uri` too; 0.6.0 ignores both without
-  a word.
+  wallets read it anonymously. IT-Wallet 1.4.7 requires `policy_uri` and `logo_uri` in it: set
+  `federation.policy-uri` and `federation.logo-uri` too.
 
 ## Build
 

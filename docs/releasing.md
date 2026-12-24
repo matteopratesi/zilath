@@ -279,7 +279,7 @@ available everywhere and `GPG_TTY` is what this file assumes.
    reversible.
 
    ```sh
-   ./scripts/verify-bundle.sh 0.6.0     # the version you are releasing
+   ./scripts/verify-bundle.sh 0.7.0     # the version you are releasing
    ```
 
    It checks four things and **exits non-zero** if any fails, because a check that only

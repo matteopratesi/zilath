@@ -10,7 +10,7 @@ plugins {
 // project owns: Maven Central verifies namespace ownership through a DNS TXT record on it.
 subprojects {
     group = "dev.zilath"
-    version = "0.7.0-SNAPSHOT"
+    version = "0.7.0"
 
     // The javadoc jars are signed and published, so nothing in them may depend on what a server
     // answers during the build: by default Dokka downloads the package lists of the JDK and of
