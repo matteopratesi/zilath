@@ -64,4 +64,18 @@ class ForgetfulStoreTest : FlowTestSupport() {
         assertThat((second as FlowOutcome.Rejected).reason).isEqualTo(RejectionReason.REPLAY)
         assertThat(ageFlow.awaitOutcome(started.id, started.pollToken)).isEqualTo(FlowOutcome.Verified(ofAge))
     }
+
+    @Test
+    fun `nor is one of a flow whose transactions hold a response key`() {
+        val keyed = OpenId4VpVerificationFlow(config, verifier, ForgetfulStateTransactionStore(), clock)
+        val started = keyed.start(PresentationRequest.forTestPid("urn:zilath:test:entitlement"))
+        val body = walletBody(started, source = keyed)
+        assertThat(keyed.handleWalletResponse(started.id, body).outcome).isEqualTo(FlowOutcome.Verified(ofAge))
+
+        val second = keyed.handleWalletResponse(started.id, body).outcome
+
+        assertThat((second as FlowOutcome.Rejected).reason).isEqualTo(RejectionReason.REPLAY)
+        assertThat(keyed.awaitOutcome(started.id, started.pollToken)).isEqualTo(FlowOutcome.Verified(ofAge))
+        assertThat(keyed.requestJwtFor(started.id)).isNull()
+    }
 }

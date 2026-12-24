@@ -56,7 +56,8 @@ import java.time.Instant
  *    records an outcome, 3 attempts in all a few milliseconds apart, whether or not the failed
  *    one had committed. If all of them throw, or any other call does, the exception reaches
  *    whoever called the flow; a transaction whose nonce was consumed then stays
- *    [TransactionState.PRESENTED], without an outcome, until it expires.
+ *    [TransactionState.PRESENTED], without an outcome, until it expires — unless one of the
+ *    attempts had committed before throwing: the entry then holds the outcome.
  *
  * The id that [get] and [compareAndUpdate] are given comes from the URL of a request nobody
  * has authenticated. The flows pass on only ids of the shapes they generate, 30 base64url

@@ -208,7 +208,7 @@ internal class TransactionLifecycle(
             transaction == null -> null
             // Every call that finds the transaction expired redacts it: see Transaction.
             isOver(transaction, now) -> null.also { store.redactIfExpired(txId, now) }
-            transaction.state != TransactionState.CREATED -> null
+            !isOpen(transaction) -> null
             else -> build(transaction, now)
         }
     }

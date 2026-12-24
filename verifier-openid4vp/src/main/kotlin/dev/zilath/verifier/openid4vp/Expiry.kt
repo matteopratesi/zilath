@@ -51,8 +51,9 @@ internal fun tombstoneOf(outcome: FlowOutcome?): FlowOutcome? =
 /**
  * Whether [this] has expired at [now], or a store has already redacted it as expired: an
  * open transaction holds its own response key until a response consumes it, so an open one
- * without it was redacted — by a store whose clock read a later instant than [now] did, the
- * in-memory store's sweep among them. Taken for unexpired, it had a request object built
+ * without it and without an outcome was redacted — by a store whose clock read a later instant
+ * than [now] did, the in-memory store's sweep among them. One that has an outcome was answered,
+ * whatever state the store reads back. Taken for unexpired, it had a request object built
  * without its key — the static key in its place, or a failure when there is none — and a
  * response consumed it as if it were open.
  *
@@ -62,7 +63,10 @@ internal fun tombstoneOf(outcome: FlowOutcome?): FlowOutcome? =
 internal fun Transaction.isExpiredOrRedacted(
     now: Instant,
     keyed: Boolean,
-): Boolean = isExpired(now) || (keyed && state == TransactionState.CREATED && responseEncryptionKey == null)
+): Boolean {
+    val redacted = keyed && state == TransactionState.CREATED && responseEncryptionKey == null && outcome == null
+    return isExpired(now) || redacted
+}
 
 /**
  * Redacts the transaction [txId] in place if it has expired at [now], and returns what the

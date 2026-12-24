@@ -176,6 +176,25 @@ class RpTrustMarksTest {
         assertThatIllegalArgumentException().isThrownBy { federation(listOf(fresh), source = { listOf(fresh) }) }
     }
 
+    @Test
+    fun `a fault that goes away and comes back is logged again`() {
+        var down = true
+        // An entity id of its own: what was last logged is remembered for the whole process.
+        val federation =
+            federation(source = { if (down) error("down") else emptyList() })
+                .copy(entityId = "https://recovering.example")
+
+        val warnings =
+            warningsDuring {
+                for (state in listOf(true, true, false, true)) {
+                    down = state
+                    trustMarksToPublish(federation, clock.instant())
+                }
+            }
+
+        assertThat(warnings).hasSize(2)
+    }
+
     private companion object {
         const val ENTITY_ID = "https://rp.example"
         const val VERIFIER_MARK = "https://ta.example/trust_marks/federation-entity/openid_credential_verifier"

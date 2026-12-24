@@ -56,7 +56,7 @@ fun interface TrustMarkSource {
  * configured ones. Never one that has expired or is not yet valid — `iat` more than
  * [CLOCK_SKEW] ahead — nor, from a source, one that is not this relying party's: a wallet
  * must reject each (OpenID Federation 1.0 §7.3), so it is left out. What is wrong is logged
- * in one warning, again only when it changes.
+ * in one warning, again when it changes or when it comes back after having gone.
  */
 internal fun trustMarksToPublish(
     federation: RpFederationConfig,
@@ -151,7 +151,11 @@ private fun warnOnce(
     entityId: String,
     problems: List<String>,
 ) {
-    if (problems.isEmpty()) return
+    if (problems.isEmpty()) {
+        // Forgotten, so that the same fault is logged again if it returns.
+        lastWarned.remove(entityId)
+        return
+    }
     // Sorted, so that a source listing the same marks in another order says nothing new.
     val message = problems.sorted().joinToString("; ")
     if (lastWarned.size >= MAX_REMEMBERED_ENTITIES && !lastWarned.containsKey(entityId)) lastWarned.clear()

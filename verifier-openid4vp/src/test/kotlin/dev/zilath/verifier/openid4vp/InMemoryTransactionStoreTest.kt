@@ -17,6 +17,7 @@
 package dev.zilath.verifier.openid4vp
 
 import dev.zilath.verifier.core.DisclosedClaims
+import dev.zilath.verifier.core.SdJwtVcCredentialVerifier
 import dev.zilath.verifier.core.TestVectors
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -238,6 +239,30 @@ class InMemoryTransactionStoreTest {
 
         assertThatThrownBy(scheduler::runAll).isInstanceOf(DateTimeException::class.java)
         assertThatThrownBy(scheduler::runAll).isInstanceOf(DateTimeException::class.java)
+    }
+
+    @Test
+    fun `an entry whose sweep always fails holds back neither the others nor a later start`() {
+        val scheduler = ManualScheduler()
+        val failing = InMemoryTransactionStore(clock, 10, scheduler)
+        // Due before the others, so it is at the head of the queue.
+        val held = transaction("held", Duration.ofMinutes(1))
+        failing.put(held)
+        failing.put(transaction("behind"))
+        runCatching { failing.compareAndUpdate(held.id) { it.copy(expiresAt = Instant.MAX) } }
+        clock.advance(Duration.ofMinutes(10))
+
+        assertThatThrownBy(scheduler::runAll).isInstanceOf(DateTimeException::class.java)
+        assertThat(failing.size).isEqualTo(1)
+        val flow =
+            AgeVerificationFlow(
+                AgeVerificationConfiguration("https://rp.example/age", TestVectors.trustIssuerEc()),
+                SdJwtVcCredentialVerifier(),
+                failing,
+                clock,
+            )
+        val started = flow.start(PresentationRequest.forAgeOver(18))
+        assertThat(failing.get(started.id)).isNotNull()
     }
 
     private companion object {
