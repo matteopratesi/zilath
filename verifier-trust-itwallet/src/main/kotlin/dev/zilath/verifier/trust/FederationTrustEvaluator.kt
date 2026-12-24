@@ -128,12 +128,13 @@ class FederationTrustEvaluator internal constructor(
      * @param maxStatementLifetime the longest a subordinate statement may be valid for.
      * @param maxEvaluationTime how long one evaluation may go on starting fetches and trying
      *   superiors: it ends at most one fetch later. With `offlineFallback` it must leave room for
-     *   one timeout of [fetcher]'s for each host that does not answer: the issuer's, each
-     *   intermediate's and the anchor's, and those of the other superiors they list, which are
-     *   tried before the carried chain is. With less, an outage makes the issuer untrusted. The
-     *   default, thirty seconds, covers an issuer under one intermediate, with no other superior
-     *   listed, and [HttpFederationFetcher], which takes ten at most for one document; give more
-     *   for longer chains, other superiors or a slower fetcher.
+     *   one timeout of [fetcher]'s for each document that does not arrive: one for the issuer, each
+     *   intermediate and the anchor, and for the other superiors they list, which are tried before
+     *   the carried chain is. Two entities on one host count twice. With less, an outage makes the
+     *   issuer untrusted. The default, thirty seconds, covers an issuer under one intermediate,
+     *   with no other superior listed, and [HttpFederationFetcher], which takes ten at most for one
+     *   document; give more for longer chains, other superiors or a slower fetcher. It does not
+     *   raise the number of fetches, which the class documentation gives.
      */
     @Suppress("LongParameterList") // Settings, each independent of the others and with a default.
     constructor(

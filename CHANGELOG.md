@@ -157,9 +157,9 @@ With `offlineFallback`, off by default:
   issuer changed superior is accepted.
 - **A trust evaluation starts no fetch after `maxEvaluationTime`** and makes 12 at most, or as many
   as one walk of `maxChainLength` takes when that is more. It had no limit of its own. The default
-  leaves room for three hosts that each keep the library's fetcher waiting to the end; an issuer
-  behind more of them, the other superiors it lists included, is refused, where it was trusted
-  later.
+  leaves room for three documents that each keep the library's fetcher waiting to the end, on one
+  host or on several; an issuer behind more of them, the other superiors it lists included, is
+  refused, where it was trusted later.
 - **The anchor configuration that may close a `trust_chain` is held to its shape only**: nothing in
   it is used, and checking its signature refused chains made before the anchor changed its key.
 - **The entity configuration publishes `authorization_signed_response_alg`** (`ES256`), and
@@ -170,7 +170,10 @@ With `offlineFallback`, off by default:
   response is bound by the key it is encrypted to, its `state` and the key binding inside it.
   Version 0.5.0 cannot read such a response. Upgrade together every node that receives
   responses, or serve the old entity configuration until the last one is upgraded: a signed
-  response that reaches a node of 0.5.0 is refused and its transaction spent.
+  response that reaches a node of 0.5.0 is refused and its transaction spent. The same holds for
+  going back to 0.5.0: put the old entity configuration back first, and keep the upgraded nodes
+  receiving responses until the new one has expired (`statementValidity`), since a wallet may hold
+  it that long, and the transactions open by then have finished.
 
 ### Added
 
