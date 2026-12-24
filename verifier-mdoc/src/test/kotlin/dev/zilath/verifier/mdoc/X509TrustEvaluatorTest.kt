@@ -468,6 +468,18 @@ class X509TrustEvaluatorTest {
     }
 
     @Test
+    fun `an anchor whose key cannot be compared takes nothing from what another gives`() {
+        for (failure in listOf<Throwable>(IllegalStateException(), StackOverflowError())) {
+            // Of the name of the intermediate, so that its key is read to be compared with it.
+            val broken = BrokenKey(TestPki.certificate("Intermediate").certificate)
+            val evaluator =
+                X509TrustEvaluator(listOf(X509TrustAnchor(signer.certificate), X509TrustAnchor(broken)), clock)
+            broken.failure = failure
+            assertTrusted(evaluator.evaluate(input(signer, intermediate)))
+        }
+    }
+
+    @Test
     fun `an entry nested without end is untrusted, and never an error`() {
         val reason = "the issuer certificate chain is not trusted"
         for (chain in listOf(listOf(nested(200_000)), listOf(signer.encoded, nested(200_000)))) {

@@ -151,7 +151,7 @@ class X509TrustEvaluator(
         // An anchor that is not valid now decides nothing. PKIX would not check it, and an expired
         // CA must not be the one a chain is held against when a renewed one would validate it.
         val valid = anchors.filter { it.isValidAt(at) }
-        val vouching = valid.filter { vouches(it, chain, at) }
+        val vouching = valid.filter { holds { vouches(it, chain, at) } }
         // None that vouches: nothing is trusted, and evaluate() says so.
         check(vouching.isNotEmpty()) { "no anchor vouches for the chain" }
         return TrustDecision.Trusted(listOf(publicJwkOf(chain.first())), docTypesOf(vouching))
@@ -221,9 +221,15 @@ class X509TrustEvaluator(
         anchor: X509TrustAnchor,
         at: Date,
     ): Boolean =
-        try {
+        holds {
             validatePath(path, anchor, at)
             true
+        }
+
+    /** Whether [check] says so; a check that fails does not. */
+    private inline fun holds(check: () -> Boolean): Boolean =
+        try {
+            check()
         } catch (ignored: Exception) {
             // Whatever it is: one anchor that fails takes nothing away from what another gives.
             false
