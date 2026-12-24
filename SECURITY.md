@@ -336,13 +336,14 @@ the real federation rather than against fixtures written by the same hands as th
   limits in `docs/privacy-by-design.md`.
 
 The fifth, on 2026-12-23, read the code of 0.6.0 before its release, `verifier-mdoc` and
-`AgeVerificationFlow` included, which no review had covered. In the default configuration no
-forged, replayed or borrowed credential came out as `Verified`: shown from one end to the other for
+`AgeVerificationFlow` included, which no review had covered. In the default configuration no forged,
+replayed or borrowed credential came out as `Verified`: shown from one end to the other for
 IT-Wallet credentials, with the starter, the federation and the status lists connected, and piece by
-piece for age verification. 107 findings were confirmed, three of them high, all in the document
-fetcher: a stranger could keep verifications from completing, or burn CPU. The high and the medium
-ones are fixed in 0.6.0, the low ones there or in the version after it; what was left as it is, is
-stated where it applies, here, in `docs/privacy-by-design.md` or in `docs/note-divergenze.md`.
+piece for age verification. Over a hundred findings were confirmed, three of them high, all in the
+document fetcher: a stranger could keep verifications from completing, or burn CPU. The high and the
+medium ones are fixed in 0.6.0, the low ones there or in the version after it; what was left as it
+is, is stated where it applies, here, in `docs/privacy-by-design.md` or in
+`docs/note-divergenze.md`.
 
 The reports themselves are working notes and are not published. **None of the five was
 independent**: the code and its reviews come from the same hands, which catches slips and

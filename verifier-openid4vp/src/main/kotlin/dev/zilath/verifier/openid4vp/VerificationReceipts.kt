@@ -36,8 +36,10 @@ import java.util.Date
  * its outcome was — never why. The library signs what the application passes and checks it
  * against no transaction: issue it only from the outcome [VerificationFlow.awaitOutcome]
  * returned. It carries the transaction id, the timestamp, the outcome, the claim paths that
- * were REQUESTED and a hash of the request. No claim values, no personal data, no health
- * data.
+ * were REQUESTED and a hash of the request. Never a disclosed value, nor health data. The hash
+ * covers the whole query, `values` included: if the query names a value particular to one
+ * person, a birth date say, who holds the receipt can find it by trying candidates
+ * (`docs/privacy-by-design.md`, on receipts).
  */
 class VerificationReceipts(
     private val config: RelyingPartyConfiguration,
