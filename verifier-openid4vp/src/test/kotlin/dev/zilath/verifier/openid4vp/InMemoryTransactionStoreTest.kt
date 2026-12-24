@@ -23,7 +23,9 @@ import kotlinx.serialization.json.put
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.Test
+import java.time.DateTimeException
 import java.time.Duration
+import java.time.Instant
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 
@@ -222,6 +224,20 @@ class InMemoryTransactionStoreTest {
         second.close()
         second.close()
         assertThat(scheduler.running).isFalse()
+    }
+
+    @Test
+    fun `an entry whose sweep fails is still due at the next one`() {
+        val scheduler = ManualScheduler()
+        val failing = InMemoryTransactionStore(clock, 10, scheduler)
+        val held = transaction("held")
+        failing.put(held)
+        // An expiry no removal time can be computed from: the sweep of this entry throws.
+        runCatching { failing.compareAndUpdate(held.id) { it.copy(expiresAt = Instant.MAX) } }
+        clock.advance(Duration.ofMinutes(10))
+
+        assertThatThrownBy(scheduler::runAll).isInstanceOf(DateTimeException::class.java)
+        assertThatThrownBy(scheduler::runAll).isInstanceOf(DateTimeException::class.java)
     }
 
     private companion object {

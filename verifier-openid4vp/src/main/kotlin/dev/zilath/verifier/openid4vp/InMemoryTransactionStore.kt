@@ -178,7 +178,14 @@ class InMemoryTransactionStore internal constructor(
     ) {
         while (queue.peek()?.at?.isBefore(now) == true) {
             val due = queue.poll()
-            transactions.computeIfPresent(due.id) { _, current -> change(current) }
+            var applied = false
+            try {
+                transactions.computeIfPresent(due.id) { _, current -> change(current) }
+                applied = true
+            } finally {
+                // Still due: polled and not applied, it would be forgotten.
+                if (!applied) queue.add(due)
+            }
         }
     }
 
