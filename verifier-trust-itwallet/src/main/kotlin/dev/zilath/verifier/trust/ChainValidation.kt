@@ -96,9 +96,9 @@ private fun verifyTopDown(
  * The anchor's entity configuration, fetched while resolving a chain online, checked with
  * the configured keys BEFORE its `federation_fetch_endpoint` is used.
  *
- * An intermediate's configuration cannot be verified at that point — its keys come from
- * the statement about it, fetched next — but the anchor's keys are known out-of-band. It
- * used to be taken as served: whoever could answer for the anchor's well-known URL (a
+ * Those keys are known out-of-band; what is asked of an intermediate's configuration, whose
+ * keys are not, is in [requireGenuineIntermediateConfiguration]. The anchor's used to be
+ * taken as served: whoever could answer for its well-known URL (a
  * proxying fetcher, an interposed name or certificate) pointed the library at a fetch
  * endpoint of their choosing, and the forgery surfaced only when the statement from there
  * failed to verify, after the request had been made.
@@ -111,6 +111,33 @@ internal fun requireGenuineAnchorConfiguration(
     requireAcceptedAlgorithm(configuration, "the trust anchor's entity configuration")
     if (!verifiesWithAny(configuration.jwt, listOf(keyNamedBy(configuration, rules.anchor.federationKeys)))) {
         trustFail("the trust anchor's entity configuration does not verify with the configured keys")
+    }
+}
+
+/**
+ * The entity configuration of an intermediate, fetched while resolving a chain. It only says
+ * where to ask for statements and who the superiors are: every statement is verified with keys
+ * configured or attested from above, whatever it says.
+ *
+ * Checked here: its validity window and a signature that verifies with the key its `kid` names
+ * in its own `jwks`, as OID-FED 1.0 §3.2 asks of an entity configuration, and that the
+ * algorithm is an accepted one. Not the keys its superior attests: while the intermediate changes
+ * its key, the two sets can differ. It is checked after it has been used, so a chain is accepted
+ * only once this holds.
+ */
+internal fun requireGenuineIntermediateConfiguration(
+    configuration: EntityStatement,
+    rules: ChainRules,
+) {
+    try {
+        checkValidityWindow(configuration, rules.clock.instant())
+        requireAcceptedAlgorithm(configuration, "it")
+        val ownKey = keyNamedBy(configuration, configuration.federationJwks)
+        if (!verifiesWithAny(configuration.jwt, listOf(ownKey))) {
+            trustFail("its signature does not verify with the key its kid names in its own jwks")
+        }
+    } catch (failure: TrustFailure) {
+        trustFail("an intermediate's entity configuration is refused: ${failure.message}")
     }
 }
 
@@ -163,13 +190,17 @@ internal fun isExpired(
  * longer serving its statement, and a copy that stays valid for a year keeps the entity
  * trusted for a year wherever the copy is replayed. Subordinate statements only — an entity
  * configuration is the entity's own and the production issuer's lives 365 days.
+ *
+ * The minute of tolerance `iat` and `exp` are given applies here too: the production anchor's
+ * statements last exactly the default, so an `iat` set back a few seconds for a slow clock
+ * would otherwise refuse every entity under it.
  */
 private fun checkLifetime(
     statement: EntityStatement,
     maxLifetime: Duration,
 ) {
-    if (Duration.between(statement.issuedAt, statement.expiresAt) > maxLifetime) {
-        trustFail("a subordinate statement is valid for longer than the configured maximum")
+    if (Duration.between(statement.issuedAt, statement.expiresAt).minus(CLOCK_SKEW) > maxLifetime) {
+        trustFail("a subordinate statement is valid for longer than the configured maximum of $maxLifetime")
     }
 }
 

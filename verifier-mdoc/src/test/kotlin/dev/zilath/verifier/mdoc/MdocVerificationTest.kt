@@ -93,6 +93,23 @@ class MdocVerificationTest {
     }
 
     @Test
+    fun `the fully specified algorithms ESP256, ESP384 and ESP512 are accepted, for the issuer and the device`() {
+        val fullySpecified = mapOf(EcCurve.P256 to -9, EcCurve.P384 to -51, EcCurve.P521 to -52)
+        for ((curve, algorithm) in fullySpecified) {
+            val other = TestWallet(curve)
+            val presented =
+                other.deviceResponse(
+                    BINDING,
+                    NONCE,
+                    issuerAlgorithm = algorithm.toDataItem(),
+                    deviceCurve = curve,
+                    deviceAlgorithm = algorithm.toDataItem(),
+                )
+            assertVerified(verify(presented, context(trusting(other))))
+        }
+    }
+
+    @Test
     fun `the thumbprint of the encryption key is part of what the device signs`() {
         val encrypted = BINDING.copy(responseEncryptionKeyThumbprint = thumbprint("key-1"))
         val presented = wallet.deviceResponse(encrypted, NONCE)

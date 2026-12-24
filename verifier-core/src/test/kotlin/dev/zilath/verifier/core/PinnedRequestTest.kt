@@ -21,6 +21,7 @@ import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -29,12 +30,15 @@ import java.security.SecureRandom
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLContextSpi
 import javax.net.ssl.SSLEngine
+import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLServerSocketFactory
 import javax.net.ssl.SSLSessionContext
+import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManager
 
@@ -81,10 +85,24 @@ class PinnedRequestTest {
         assertThat(request.get(WAIT_SECONDS, TimeUnit.SECONDS)).isEqualTo(
             "GET /status/1?x=1&y=%20 HTTP/1.1\r\n" +
                 "Host: localhost:$port\r\n" +
+                "User-Agent: zilath\r\n" +
+                "Accept: application/statuslist+jwt, */*;q=0.1\r\n" +
                 "Accept-Encoding: identity\r\n" +
                 "Connection: close\r\n" +
                 "\r\n",
         )
+    }
+
+    @Test
+    @OptIn(InternalZilathApi::class)
+    fun `another document is asked for by its own type, and nothing else gets into the request`() {
+        val request = nextRequest()
+        val url = "http://localhost:$port/document"
+        assertThat(fetcher(LOOPBACK).fetch(url, "application/entity-statement+jwt")).isEqualTo("ok")
+        assertThat(request.get(WAIT_SECONDS, TimeUnit.SECONDS))
+            .contains("\r\nAccept: application/entity-statement+jwt, */*;q=0.1\r\n")
+        assertThatThrownBy { fetcher(LOOPBACK).fetch(url, "text/plain\r\nX: y") }
+            .isInstanceOf(UnusableUrlException::class.java)
     }
 
     @Test
@@ -197,9 +215,64 @@ class PinnedRequestTest {
         assertThat(request.get(WAIT_SECONDS, TimeUnit.SECONDS)).startsWith("GET /document HTTP/1.1\r\n")
     }
 
+    /** Accepts connections and hands each to [serve], counting them until [stop]. */
+    private fun counting(
+        listener: ServerSocket,
+        serve: (Socket) -> Unit,
+    ): AtomicInteger {
+        val accepted = AtomicInteger()
+        CompletableFuture.runAsync {
+            while (true) {
+                listener.accept().use {
+                    accepted.incrementAndGet()
+                    runCatching { serve(it) }
+                }
+            }
+        }
+        return accepted
+    }
+
+    @Test
+    fun `no more than four addresses of a host are tried`() {
+        // Each connection is accepted and dropped during the handshake.
+        val accepted = counting(server) {}
+        assertThatThrownBy { fetcher(*Array(10) { LOOPBACK }).fetch("https://localhost:$port/document") }
+            .isInstanceOf(IOException::class.java)
+        Thread.sleep(SETTLE_MILLIS)
+        assertThat(accepted.get()).isEqualTo(4)
+    }
+
+    @Test
+    fun `no other address is tried after a certificate failure`() {
+        val secure = SelfSignedTls.serverContext.serverSocketFactory.createServerSocket(0, 0, loopback())
+        secure.use {
+            // The fetcher does not trust this certificate.
+            val accepted = counting(secure) { (it as SSLSocket).startHandshake() }
+            assertThatThrownBy {
+                fetcher(LOOPBACK, LOOPBACK).fetch("https://localhost:${secure.localPort}/document")
+            }.isInstanceOf(SSLHandshakeException::class.java)
+            Thread.sleep(SETTLE_MILLIS)
+            assertThat(accepted.get()).isEqualTo(1)
+        }
+    }
+
+    @Test
+    fun `the addresses tried keep both families`() {
+        fun tried(vararg addresses: String) =
+            addressesToTry(addresses.map(InetAddress::getByName)).map { it.hostAddress }
+        assertThat(tried("192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5", "2001:db8::1"))
+            .containsExactly("192.0.2.1", "192.0.2.2", "192.0.2.3", "2001:db8:0:0:0:0:0:1")
+        assertThat(tried("192.0.2.1", "2001:db8::1")).containsExactly("192.0.2.1", "2001:db8:0:0:0:0:0:1")
+        assertThat(tried("192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5"))
+            .containsExactly("192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4")
+    }
+
+    private fun loopback() = InetAddress.getByName(LOOPBACK)
+
     private companion object {
         const val LOOPBACK = "127.0.0.1"
         const val WAIT_SECONDS = 5L
+        const val SETTLE_MILLIS = 300L
 
         fun unused(): Nothing = throw UnsupportedOperationException("not used by the fetcher")
     }

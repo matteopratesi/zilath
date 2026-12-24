@@ -119,7 +119,13 @@ class MultipazFailuresTest {
 
     @Test
     fun `MSO signed date is outside DS certificate validity period`() {
-        assertIssuerCertificate(withCertificate(wallet.certificate(validFrom = TestWallet.SIGNED_AT + 1.days)))
+        assertRefused(
+            RejectionReason.INVALID_ISSUER_SIGNATURE,
+            MdocPhrases.SIGNED_OUTSIDE_CERTIFICATE,
+            withCertificate(wallet.certificate(validFrom = TestWallet.SIGNED_AT + 1.days)),
+        )
+        val fromTheSameInstant = withCertificate(wallet.certificate(validFrom = TestWallet.SIGNED_AT))
+        assertVerified(verify(fromTheSameInstant, context(trusting(wallet))))
     }
 
     private fun x5t(of: ByteArray): Map<CoseLabel, DataItem> {

@@ -20,6 +20,7 @@ import com.nimbusds.jose.jwk.Curve
 import com.nimbusds.jose.jwk.ECKey
 import com.nimbusds.jose.jwk.JWK
 import dev.zilath.verifier.core.ClaimPathSegment
+import dev.zilath.verifier.core.CredentialFormat
 import dev.zilath.verifier.core.CredentialVerifier
 import dev.zilath.verifier.core.DisclosedClaims
 import dev.zilath.verifier.core.InternalZilathApi
@@ -45,14 +46,15 @@ import java.util.Base64
  * 2. the presentation is no longer than the `maxLength` of
  *    [VerificationContext.presentationLimits], before it is decoded;
  * 3. it is base64url, of at most `maxDeviceResponseBytes` bytes, and CBOR with every integer and
- *    length in its shortest form, no map key sent twice, none that is an array, a map or a tag, no
- *    more than 32 arrays, maps and tags one inside another, the embedded CBOR included, nor a COSE
- *    header or key of more than 32 labels;
+ *    length in its shortest form, no map key sent twice, none that is an array, a map, a tag or a
+ *    string of indefinite length, no more than 32 arrays, maps and tags one inside another, the
+ *    embedded CBOR included, nor a COSE header or key of more than 32 labels;
  * 4. it is a DeviceResponse version "1.0" with status 0 and one document, whose Mobile Security
  *    Object is version "1.0" too;
  * 5. the document carries from one to 8 certificates of its issuer, and the issuer signature and
- *    the device signature use ES256, ES384 or ES512, each on the curve
- *    its hash goes with; a document with no device signature, or with a MAC, is refused;
+ *    the device signature use ES256, ES384 or ES512, or their fully specified forms ESP256,
+ *    ESP384 and ESP512 (RFC 9864), each on the curve its hash goes with; a document with no device
+ *    signature, or with a MAC, is refused;
  * 6. the [TrustEvaluator] trusts the issuer, by the certificates the document carries;
  * 7. the issuer signature, the digests of the elements, the validity of the document at the
  *    instant of [VerificationContext.clock], and the device signature, which covers the nonce,
@@ -80,6 +82,12 @@ import java.util.Base64
  * - [VerificationContext.statusChecker] is never asked;
  * - the validity of the document has no tolerance for a clock that is behind or ahead, and no
  *   ceiling on how far it may reach.
+ *
+ * The date the Mobile Security Object says it was signed, `signed`, has to lie within the validity
+ * of the signer's certificate, both ends included, as ISO/IEC 18013-5 §9.3.1 has a reader check: a
+ * document dated before the `notBefore` of its certificate, or after its `notAfter`, is rejected
+ * with [RejectionReason.INVALID_ISSUER_SIGNATURE], whatever the evaluator says. An issuer that
+ * dates its documents back would meet it after changing its certificate.
  *
  * Whether the signer's certificate is valid now, rather than when it signed, is for the
  * [TrustEvaluator] to say: [X509TrustEvaluator] checks it, one that only pins keys may not.
@@ -196,7 +204,13 @@ class MdocCredentialVerifier internal constructor(
     ): TrustDecision.Trusted {
         val chain = document.issuerCertificateChain.map { Base64.getEncoder().encodeToString(it) }
         // An mdoc names its issuer by the certificates alone.
-        val issuer = IssuerTrustInput(issuer = null, keyId = null, certificateChain = chain)
+        val issuer =
+            IssuerTrustInput(
+                issuer = null,
+                keyId = null,
+                certificateChain = chain,
+                format = CredentialFormat.MDOC,
+            )
         return when (val decision = trustEvaluator.evaluate(issuer)) {
             is TrustDecision.Trusted -> decision
             // The one detail this module does not write itself.
@@ -252,10 +266,19 @@ class MdocCredentialVerifier internal constructor(
         const val DEFAULT_MAX_DEVICE_RESPONSE_BYTES: Int = 64 * 1024
 
         /**
-         * ECDSA as COSE identifies it (RFC 9053 §2.1, Table 1), each with the curve RFC 9053 suggests
-         * for its hash, which is required here: ES256 on P-256, ES384 on P-384, ES512 on P-521.
+         * ECDSA as COSE identifies it, by two names each. ES256, ES384 and ES512 (RFC 9053 §2.1,
+         * Table 1) go with the curve RFC 9053 suggests for their hash, which is required here:
+         * P-256, P-384 and P-521. ESP256, ESP384 and ESP512 (RFC 9864) name that curve themselves.
          */
-        private val ACCEPTED_ALGORITHMS = mapOf(-7 to Curve.P_256, -35 to Curve.P_384, -36 to Curve.P_521)
+        private val ACCEPTED_ALGORITHMS =
+            mapOf(
+                -7 to Curve.P_256,
+                -35 to Curve.P_384,
+                -36 to Curve.P_521,
+                -9 to Curve.P_256,
+                -51 to Curve.P_384,
+                -52 to Curve.P_521,
+            )
 
         private fun isAcceptedAlgorithm(
             algorithm: Int?,

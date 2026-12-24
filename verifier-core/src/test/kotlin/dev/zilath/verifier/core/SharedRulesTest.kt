@@ -35,6 +35,14 @@ import org.junit.jupiter.api.Test
 @OptIn(InternalZilathApi::class)
 class SharedRulesTest {
     @Test
+    fun `a port beyond 65535 is not a usable url`() {
+        assertThat(usableHttpsUriOrNull("https://status.example:65536/1")).isNull()
+        assertThat(usableHttpsUriOrNull("https://status.example:0/1")).isNull()
+        assertThat(usableHttpsUriOrNull("https://status.example:65535/1")).isNotNull()
+        assertThat(usableHttpsUriOrNull("https://status.example/1")).isNotNull()
+    }
+
+    @Test
     fun `rsa keys below 3072 bits get no verifier`() {
         // 3072 bits is what gives the 128 bits of security strength IT-Wallet 1.4.7 asks for
         // (ATT-006, NIST SP 800-57 Part 1 Table 2); 2048 bits give 112.

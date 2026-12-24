@@ -18,18 +18,23 @@ package dev.zilath.verifier.core
 
 import dev.zilath.verifier.core.SelfSignedTls.CERTIFIED_NAME
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URI
 import java.net.http.HttpTimeoutException
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.GZIPOutputStream
 import javax.net.ssl.SSLSocket
 import kotlin.concurrent.thread
 
@@ -180,6 +185,40 @@ class FetchDeadlineTest {
         assertTimedOut(meanwhile)
     }
 
+    /** Fetches [size] bytes sent compressed, in a time that is up once it has been read [reads] times. */
+    private fun fetchInflated(
+        size: Int,
+        reads: Long,
+    ): PinnedResponse {
+        val out = ByteArrayOutputStream()
+        GZIPOutputStream(out).use { it.write(ByteArray(size)) }
+        val compressed = out.toByteArray()
+        val port =
+            listen { connection ->
+                connection.inputStream.read(ByteArray(REQUEST_ROOM))
+                val head = "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: ${compressed.size}\r\n\r\n"
+                connection.outputStream.write(head.toByteArray() + compressed)
+            }
+        val now = AtomicLong()
+        val aSecondEachTime = { now.addAndGet(Duration.ofSeconds(1).toNanos()) }
+        return pinnedGet(
+            PinnedTarget(URI("http://127.0.0.1:$port/document"), listOf(loopback), "application/jwt"),
+            SelfSignedTls.clientContext.socketFactory,
+            connectTimeout = Duration.ofSeconds(2),
+            FetchDeadline(Duration.ofSeconds(reads), aSecondEachTime),
+            maxBodyBytes = INFLATED_BYTES,
+        )
+    }
+
+    @Test
+    fun `the time to inflate a gzip body counts against the same deadline`() {
+        // Enough for the exchange, and not for a look at the time before each of 1024 blocks.
+        assertThat(fetchInflated(size = 1, reads = 500).body).hasSize(1)
+        assertThatThrownBy { fetchInflated(INFLATED_BYTES, reads = 500) }
+            .isInstanceOf(HttpTimeoutException::class.java)
+        assertThat(fetchInflated(INFLATED_BYTES, reads = 5000).body).hasSize(INFLATED_BYTES)
+    }
+
     @Test
     fun `a socket handed over after the time is up is closed at once`() {
         val cutoff = SocketCutoff(FetchDeadline(Duration.ofMillis(1)))
@@ -204,5 +243,6 @@ class FetchDeadlineTest {
         const val REQUEST_ROOM = 4096
         const val SMALL_BUFFER = 2048
         const val MANY = 1000
+        const val INFLATED_BYTES = 8 * 1024 * 1024
     }
 }

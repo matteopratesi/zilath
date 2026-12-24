@@ -53,7 +53,24 @@ data class IssuerTrustInput(
      * scenarios): entity statements from the leaf to the trust anchor, if present.
      */
     val trustChain: List<String> = emptyList(),
+    /**
+     * The format of the credential that asks, set by the verifier that read it.
+     *
+     * An evaluator whose rule holds for one format only answers [TrustDecision.Untrusted] to
+     * the others: the certificates of an mdoc name its issuer, while those of an SD-JWT VC
+     * must also be tied to its `iss`.
+     */
+    val format: CredentialFormat = CredentialFormat.SD_JWT_VC,
 )
+
+/** The credential formats an issuer can be asked about. */
+enum class CredentialFormat {
+    /** An SD-JWT VC, signed as a JWT. */
+    SD_JWT_VC,
+
+    /** An mdoc (ISO/IEC 18013-5), signed as COSE. */
+    MDOC,
+}
 
 /** The verdict on an issuer. */
 sealed interface TrustDecision {

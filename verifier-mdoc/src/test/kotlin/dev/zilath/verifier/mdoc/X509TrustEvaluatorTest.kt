@@ -18,16 +18,30 @@ package dev.zilath.verifier.mdoc
 
 import com.nimbusds.jose.jwk.Curve
 import com.nimbusds.jose.jwk.ECKey
+import dev.zilath.verifier.core.CredentialFormat
 import dev.zilath.verifier.core.IssuerTrustInput
 import dev.zilath.verifier.core.TrustDecision
 import dev.zilath.verifier.mdoc.MdocFixtures.resource
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x509.AuthorityKeyIdentifier
+import org.bouncycastle.asn1.x509.GeneralName
+import org.bouncycastle.asn1.x509.GeneralNames
+import org.bouncycastle.asn1.x509.KeyPurposeId
 import org.junit.jupiter.api.Test
+import java.math.BigInteger
+import java.security.Principal
+import java.security.PublicKey
+import java.security.cert.X509Certificate
 import java.security.interfaces.ECPublicKey
 import java.time.Clock
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
+import java.util.Base64
+import java.util.Date
+import javax.security.auth.x500.X500Principal
 
 /**
  * [X509TrustEvaluator] and [X509TrustAnchor]: the trust rule of the AltID guide, Appendix G,
@@ -50,7 +64,9 @@ class X509TrustEvaluatorTest {
         Clock.fixed(at, ZoneOffset.UTC),
     )
 
-    private fun input(vararg chain: TestCertificate) = IssuerTrustInput(null, null, chain.map { it.encoded })
+    private fun input(chain: List<String>) = IssuerTrustInput(null, null, chain, format = CredentialFormat.MDOC)
+
+    private fun input(vararg chain: TestCertificate) = input(chain.map { it.encoded })
 
     private fun trusted(decision: TrustDecision) = decision as TrustDecision.Trusted
 
@@ -405,7 +421,7 @@ class X509TrustEvaluatorTest {
 
     @Test
     fun `an empty chain is untrusted`() {
-        val decision = evaluator(root).evaluate(IssuerTrustInput(null, null, emptyList()))
+        val decision = evaluator(root).evaluate(input(emptyList()))
         assertThat(untrusted(decision)).isEqualTo("the issuer sent no certificate chain")
     }
 
@@ -421,9 +437,212 @@ class X509TrustEvaluatorTest {
                 listOf(signer.encoded.dropLast(8)),
             )
         garbage.forEach { chain ->
-            val decision = evaluator.evaluate(IssuerTrustInput(null, null, chain))
+            val decision = evaluator.evaluate(input(chain))
             assertThat(untrusted(decision)).isEqualTo("the issuer certificate chain is not trusted")
         }
+    }
+
+    @Test
+    fun `only an mdoc is answered, before any certificate is read`() {
+        val sdJwt = IssuerTrustInput("https://issuer.example", null, listOf(signer.encoded, intermediate.encoded))
+        val reason = "the trust list answers for an mdoc only"
+        assertThat(untrusted(evaluator(root).evaluate(sdJwt))).isEqualTo(reason)
+        val garbage = IssuerTrustInput(null, null, listOf("not base64 !!"))
+        assertThat(untrusted(evaluator(root).evaluate(garbage))).isEqualTo(reason)
+        assertTrusted(evaluator(root).evaluate(input(signer, intermediate)))
+    }
+
+    /** Sequences of indefinite length one inside another, which a parser follows by recursion. */
+    private fun nested(depth: Int): String =
+        Base64.getEncoder().encodeToString(ByteArray(depth * 2) { if (it % 2 == 0) 0x30 else 0x80.toByte() })
+
+    @Test
+    fun `an anchor whose validation fails in any way takes nothing from what another gives`() {
+        for (failure in listOf<Throwable>(IllegalStateException(), StackOverflowError())) {
+            val broken = BrokenKey(TestPki.certificate("Broken").certificate)
+            val evaluator =
+                X509TrustEvaluator(listOf(X509TrustAnchor(broken), X509TrustAnchor(root.certificate)), clock)
+            broken.failure = failure
+            assertTrusted(evaluator.evaluate(input(signer, intermediate)))
+        }
+    }
+
+    @Test
+    fun `an anchor whose key cannot be compared takes nothing from what another gives`() {
+        for (failure in listOf<Throwable>(IllegalStateException(), StackOverflowError())) {
+            // Of the name of the intermediate, so that its key is read to be compared with it.
+            val broken = BrokenKey(TestPki.certificate("Intermediate").certificate)
+            val evaluator =
+                X509TrustEvaluator(listOf(X509TrustAnchor(signer.certificate), X509TrustAnchor(broken)), clock)
+            broken.failure = failure
+            assertTrusted(evaluator.evaluate(input(signer, intermediate)))
+        }
+    }
+
+    @Test
+    fun `an entry nested without end is untrusted, and never an error`() {
+        val reason = "the issuer certificate chain is not trusted"
+        for (chain in listOf(listOf(nested(200_000)), listOf(signer.encoded, nested(200_000)))) {
+            assertThat(untrusted(evaluator(root).evaluate(input(chain)))).isEqualTo(reason)
+        }
+    }
+
+    @Test
+    fun `an entry that is not DER is untrusted, as PEM text is`() {
+        val pem = "-----BEGIN CERTIFICATE-----\n${signer.encoded}\n-----END CERTIFICATE-----\n"
+        val encoded = Base64.getEncoder().encodeToString(pem.toByteArray())
+        assertUntrusted(evaluator(signer).evaluate(input(listOf(encoded))))
+    }
+
+    @Test
+    fun `an evaluation that runs out of stack is untrusted`() {
+        val exhausting =
+            object : Clock() {
+                override fun getZone() = ZoneOffset.UTC
+
+                override fun withZone(zone: ZoneId?) = this
+
+                override fun instant(): Instant = throw StackOverflowError()
+            }
+        val evaluator = X509TrustEvaluator(listOf(X509TrustAnchor(root.certificate)), exhausting)
+        assertThat(untrusted(evaluator.evaluate(input(signer, intermediate))))
+            .isEqualTo("the issuer certificate chain is not trusted")
+    }
+
+    @Test
+    fun `a signer or CA signed with SHA-1 or MD5 is untrusted by path validation`() {
+        val rsaRoot = TestPki.certificate("RSA root", keys = TestPki.keyPair("RSA"))
+        val weak = listOf("SHA1withRSA", "MD5withRSA", "SHA1withRSAandMGF1")
+        for (algorithm in weak) {
+            val leaf = TestPki.certificate("Weak", issuer = rsaRoot, ca = false, signatureAlgorithm = algorithm)
+            assertThat(evaluator(rsaRoot).evaluate(input(leaf)))
+                .`as`(algorithm)
+                .isInstanceOf(TrustDecision.Untrusted::class.java)
+        }
+        val sha1Leaf = TestPki.certificate("Weak EC", issuer = root, ca = false, signatureAlgorithm = "SHA1withECDSA")
+        assertUntrusted(evaluator(root).evaluate(input(sha1Leaf)))
+        val weakCa = TestPki.certificate("Weak CA", issuer = root, signatureAlgorithm = "SHA1withECDSA")
+        val leaf = TestPki.certificate("Below weak CA", issuer = weakCa, ca = false)
+        assertUntrusted(evaluator(root).evaluate(input(leaf, weakCa)))
+        // Pinned, the certificate is trusted for itself, whatever signed it.
+        assertTrusted(evaluator(sha1Leaf).evaluate(input(sha1Leaf)))
+    }
+
+    @Test
+    fun `the self-signature of an anchor is not held to the signature algorithms`() {
+        for (constraint in listOf(null, "O=Allowed")) {
+            val old =
+                TestPki.certificate("Old root", signatureAlgorithm = "SHA1withECDSA", permittedSubtree = constraint)
+            val leaf = TestPki.certificate("Leaf", issuer = old, ca = false, subject = "O=Allowed,CN=Leaf")
+            assertTrusted(evaluator(old).evaluate(input(leaf)))
+            assertTrusted(evaluator(old).evaluate(input(leaf, old)))
+        }
+        for (algorithm in listOf("SHA384withRSA", "SHA256withRSAandMGF1")) {
+            val rsaRoot = TestPki.certificate("RSA root", keys = TestPki.keyPair("RSA"))
+            val leaf = TestPki.certificate("Leaf", issuer = rsaRoot, ca = false, signatureAlgorithm = algorithm)
+            assertThat(evaluator(rsaRoot).evaluate(input(leaf)))
+                .`as`(algorithm)
+                .isInstanceOf(TrustDecision.Trusted::class.java)
+        }
+    }
+
+    @Test
+    fun `an RSA key of less than 2048 bits below the anchor is untrusted`() {
+        val short = TestPki.keyPair("RSA", rsaBits = 1024)
+        val leaf = TestPki.certificate("Short leaf", issuer = root, ca = false, keys = short)
+        assertUntrusted(evaluator(root).evaluate(input(leaf)))
+        val shortCa = TestPki.certificate("Short CA", issuer = root, keys = short)
+        val below = TestPki.certificate("Below short CA", issuer = shortCa, ca = false)
+        assertUntrusted(evaluator(root).evaluate(input(below, shortCa)))
+        val long = TestPki.certificate("Long leaf", issuer = root, ca = false, keys = TestPki.keyPair("RSA"))
+        assertTrusted(evaluator(root).evaluate(input(long)))
+    }
+
+    private fun listed(vararg entries: Pair<TestCertificate, Set<String>?>) =
+        entries.map { X509TrustAnchor(it.first.certificate, it.second) }
+
+    /** The types [anchors] give the issuer of [chain], whatever the order they are listed in. */
+    private fun typesOf(
+        anchors: List<X509TrustAnchor>,
+        vararg chain: TestCertificate,
+    ): Set<String>? {
+        val both = listOf(anchors, anchors.reversed())
+        val types = both.map { trusted(X509TrustEvaluator(it, clock).evaluate(input(*chain))).credentialTypes }
+        assertThat(types[0]).isEqualTo(types[1])
+        return types[0]
+    }
+
+    @Test
+    fun `the types of every anchor that vouches are added together`() {
+        val anchors = listed(intermediate to setOf("a"), root to setOf("b"))
+        assertThat(typesOf(anchors, signer, intermediate)).containsExactlyInAnyOrder("a", "b")
+        assertThat(typesOf(anchors, signer, intermediate, root)).containsExactlyInAnyOrder("a", "b")
+        assertThat(typesOf(listed(intermediate to setOf("a"), root to null), signer, intermediate)).isNull()
+        assertThat(typesOf(listed(intermediate to null, root to setOf("b")), signer, intermediate)).isNull()
+    }
+
+    @Test
+    fun `an entry for a signer whose CA is listed adds trust and takes none away`() {
+        val fewer = listed(signer to setOf("a"), intermediate to setOf("b"))
+        assertThat(typesOf(fewer, signer, intermediate)).containsExactlyInAnyOrder("a", "b")
+        val none = listed(signer to emptySet(), intermediate to setOf("b"))
+        assertThat(typesOf(none, signer, intermediate)).containsExactly("b")
+        assertThat(typesOf(listed(signer to null, intermediate to setOf("b")), signer, intermediate)).isNull()
+    }
+
+    @Test
+    fun `an anchor that has expired or does not allow the path adds no types to another's`() {
+        val expired = TestPki.certificate("Expired", notAfter = Instant.parse("2026-06-01T00:00:00Z"))
+        val limited = listed(limitedRoot to setOf("limited"), belowLimited to setOf("a"), expired to null)
+        assertThat(typesOf(limited, signerBelowLimited, belowLimited)).containsExactly("a")
+    }
+
+    /** A key identifier, which is only a label, and the form that names a certificate by issuer and serial. */
+    private fun akid(
+        keyId: ByteArray,
+        of: TestCertificate,
+    ) = AuthorityKeyIdentifier(
+        keyId,
+        GeneralNames(GeneralName(X500Name.getInstance(of.certificate.issuerX500Principal.encoded))),
+        of.certificate.serialNumber,
+    )
+
+    @Test
+    fun `a CA renewed with its key is found when the signer names the old certificate by its serial`() {
+        val keys = TestPki.keyPair()
+        val keyId = byteArrayOf(1)
+        val old = TestPki.certificate("Renewed root", keys = keys, subjectKeyId = keyId)
+        val renewed = TestPki.certificate("Renewed root", keys = keys, subjectKeyId = keyId)
+        val leaf = TestPki.certificate("Leaf", issuer = old, ca = false, authorityKeyId = akid(keyId, old))
+        assertTrusted(evaluator(renewed).evaluate(input(leaf)))
+        assertTrusted(evaluator(renewed).evaluate(input(leaf, old)))
+        assertTrusted(evaluator(old).evaluate(input(leaf)))
+    }
+
+    @Test
+    fun `a CA renewed with its key is found when its key identifier changed`() {
+        val keys = TestPki.keyPair()
+        val old = TestPki.certificate("Renewed root", keys = keys, subjectKeyId = byteArrayOf(1))
+        val renewed = TestPki.certificate("Renewed root", keys = keys, subjectKeyId = byteArrayOf(2))
+        val leaf =
+            TestPki.certificate(
+                "Leaf",
+                issuer = old,
+                ca = false,
+                authorityKeyId = AuthorityKeyIdentifier(byteArrayOf(1)),
+            )
+        assertTrusted(evaluator(renewed).evaluate(input(leaf)))
+        assertTrusted(evaluator(renewed).evaluate(input(leaf, old)))
+        // The name of the anchor is not enough: its key must have signed the certificate.
+        val other = TestPki.certificate("Renewed root", subjectKeyId = byteArrayOf(1))
+        assertUntrusted(evaluator(other).evaluate(input(leaf)))
+    }
+
+    @Test
+    fun `the extended key usage is not looked at, even when it is critical and of another purpose`() {
+        val web =
+            TestPki.certificate("Web", issuer = root, ca = false, criticalUsage = KeyPurposeId.id_kp_serverAuth)
+        assertTrusted(evaluator(root).evaluate(input(web)))
     }
 
     @Test
@@ -443,7 +662,7 @@ class X509TrustEvaluatorTest {
     }
 
     @Test
-    fun `the anchor that decided gives the types, not another`() {
+    fun `an anchor that does not vouch for the chain adds no types`() {
         val otherRoot = TestPki.certificate("Other root")
         val evaluator =
             X509TrustEvaluator(
@@ -482,7 +701,7 @@ class X509TrustEvaluatorTest {
         val anchors = X509TrustAnchor.fromPem(pem, setOf("eu.europa.ec.av.1"))
         assertThat(anchors).hasSize(1)
         val body = pem.lines().filterNot { it.startsWith("-----") || it.isBlank() }.joinToString("")
-        val chain = IssuerTrustInput(null, null, listOf(body))
+        val chain = input(listOf(body))
         val at = { instant: String -> X509TrustEvaluator(anchors, Clock.fixed(Instant.parse(instant), ZoneOffset.UTC)) }
 
         val decision = trusted(at("2026-12-18T12:00:00Z").evaluate(chain))
@@ -508,4 +727,70 @@ class X509TrustEvaluatorTest {
         val broken = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
         assertThatThrownBy { X509TrustAnchor.fromPem(broken) }.isInstanceOf(IllegalArgumentException::class.java)
     }
+}
+
+/** [real], until [failure] is set: from then on its public key cannot be read. */
+private class BrokenKey(
+    private val real: X509Certificate,
+) : X509Certificate() {
+    var failure: Throwable? = null
+
+    override fun getPublicKey(): PublicKey = failure?.let { throw it } ?: real.publicKey
+
+    override fun checkValidity() = real.checkValidity()
+
+    override fun checkValidity(date: Date) = real.checkValidity(date)
+
+    override fun getVersion() = real.version
+
+    override fun getSerialNumber(): BigInteger = real.serialNumber
+
+    override fun getIssuerDN(): Principal = real.issuerX500Principal
+
+    override fun getSubjectDN(): Principal = real.subjectX500Principal
+
+    override fun getSubjectX500Principal(): X500Principal = real.subjectX500Principal
+
+    override fun getIssuerX500Principal(): X500Principal = real.issuerX500Principal
+
+    override fun getNotBefore(): Date = real.notBefore
+
+    override fun getNotAfter(): Date = real.notAfter
+
+    override fun getTBSCertificate(): ByteArray = real.tbsCertificate
+
+    override fun getSignature(): ByteArray = real.signature
+
+    override fun getSigAlgName(): String = real.sigAlgName
+
+    override fun getSigAlgOID(): String = real.sigAlgOID
+
+    override fun getSigAlgParams(): ByteArray? = real.sigAlgParams
+
+    override fun getIssuerUniqueID(): BooleanArray? = real.issuerUniqueID
+
+    override fun getSubjectUniqueID(): BooleanArray? = real.subjectUniqueID
+
+    override fun getKeyUsage(): BooleanArray? = real.keyUsage
+
+    override fun getBasicConstraints() = real.basicConstraints
+
+    override fun getEncoded(): ByteArray = real.encoded
+
+    override fun verify(key: PublicKey) = real.verify(key)
+
+    override fun verify(
+        key: PublicKey,
+        sigProvider: String,
+    ) = real.verify(key, sigProvider)
+
+    override fun toString() = real.toString()
+
+    override fun hasUnsupportedCriticalExtension() = real.hasUnsupportedCriticalExtension()
+
+    override fun getCriticalExtensionOIDs(): Set<String>? = real.criticalExtensionOIDs
+
+    override fun getNonCriticalExtensionOIDs(): Set<String>? = real.nonCriticalExtensionOIDs
+
+    override fun getExtensionValue(oid: String): ByteArray? = real.getExtensionValue(oid)
 }

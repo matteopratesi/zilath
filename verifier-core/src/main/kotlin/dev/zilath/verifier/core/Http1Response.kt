@@ -31,12 +31,13 @@ internal class PinnedResponse(
  * Reads one HTTP/1.1 response (RFC 9112) from [input], and only as much of it as a fetch of a
  * document needs: the status line and header fields, and a 200's body, of at most
  * [maxBodyBytes], framed by `Transfer-Encoding: chunked`, by `Content-Length` or by the end of
- * the connection. Interim 1xx responses are skipped.
+ * the connection, and inflated if it is gzip ([gunzip]), within [maxBodyBytes] again and calling
+ * [checkTime] as it goes. Interim 1xx responses are skipped.
  *
  * Every line is bounded, and the head as a whole. What it would have to guess at, it refuses:
  * `Transfer-Encoding` together with `Content-Length`, a coding other than `chunked`, more than
  * one or a malformed `Content-Length`, a malformed chunk, a folded header line, a bare CR, a
- * response that ends early, a content coding the request did not accept, a switch of
+ * response that ends early, a content coding other than a single `gzip`, a switch of
  * protocols nobody asked for. Every refusal is an [IOException]. What a response carries is
  * then verified as a signed document; a parsing mistake here can fail a fetch, not make a
  * document believed.
@@ -44,6 +45,7 @@ internal class PinnedResponse(
 internal class Http1ResponseReader(
     private val input: InputStream,
     private val maxBodyBytes: Int,
+    private val checkTime: () -> Unit = {},
 ) {
     /** Bytes of status lines, header fields and trailers read so far. */
     private var headBytes = 0
@@ -88,9 +90,17 @@ internal class Http1ResponseReader(
     }
 
     private fun readBody(head: Head): ByteArray {
-        if (head.values("content-encoding").any { !it.equals("identity", ignoreCase = true) }) {
+        val codings = head.values("content-encoding")
+        // The request asks for identity; some servers compress all the same.
+        val gzipped = codings.singleOrNull().equals("gzip", ignoreCase = true)
+        if (!gzipped && codings.any { !it.equals("identity", ignoreCase = true) }) {
             malformed("the response is content-encoded, which the request did not accept")
         }
+        val body = readFramed(head)
+        return if (gzipped) gunzip(body, maxBodyBytes, checkTime) else body
+    }
+
+    private fun readFramed(head: Head): ByteArray {
         val transfer = head.values("transfer-encoding")
         val length = head.values("content-length")
         return when {

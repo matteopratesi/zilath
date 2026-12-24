@@ -20,7 +20,9 @@ import com.nimbusds.jose.jwk.JWK
 import com.nimbusds.jose.util.JSONObjectUtils
 import com.nimbusds.jwt.SignedJWT
 import dev.zilath.verifier.core.InternalZilathApi
+import dev.zilath.verifier.core.NumericDateClaim
 import dev.zilath.verifier.core.mediaTypeMatches
+import dev.zilath.verifier.core.numericDateClaim
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -34,9 +36,12 @@ internal const val WELL_KNOWN_FEDERATION = "/.well-known/openid-federation"
  * and ends up in logs. So it is a fixed phrase, interpolating at most a value of this
  * library or of the integrator's configuration (a chain position, a configured limit, the
  * configured anchor): never an identifier, claim or name read from a credential or a
- * federation document. The fourth internal review found `iss`, `sub` and policy names
- * echoed there before any signature check, unbounded and with CR/LF — forged log lines and
- * hundreds of kilobytes per request from anyone holding a transaction id.
+ * federation document — but for the entity type and parameter name of a `metadata_policy`
+ * in statements already verified up to the anchor, made printable and cut short, which tell
+ * an operator which part of the policy refused an issuer; never a value. The fourth internal
+ * review found `iss`, `sub` and policy names echoed there before any signature check,
+ * unbounded and with CR/LF — forged log lines and hundreds of kilobytes per request from
+ * anyone holding a transaction id.
  */
 internal open class TrustFailure(
     message: String,
@@ -95,8 +100,17 @@ internal class EntityStatement(
 
     val issuer: String = claims.issuer ?: trustFail("entity statement without iss")
     val subject: String = claims.subject ?: trustFail("entity statement without sub")
-    val expiresAt: Instant = claims.expirationTime?.toInstant() ?: trustFail("entity statement without exp")
-    val issuedAt: Instant = claims.issueTime?.toInstant() ?: trustFail("entity statement without iat")
+    val expiresAt: Instant = dateOrFail("exp")
+    val issuedAt: Instant = dateOrFail("iat")
+
+    /** Read from the payload as written, never from Nimbus's `Date`, which wraps round. */
+    @OptIn(InternalZilathApi::class)
+    private fun dateOrFail(name: String): Instant =
+        when (val claim = numericDateClaim(jwt.payload.toJSONObject(), name)) {
+            is NumericDateClaim.At -> claim.instant
+            NumericDateClaim.Absent -> trustFail("entity statement without $name")
+            NumericDateClaim.Invalid -> trustFail("entity statement $name is not a valid date")
+        }
 
     val authorityHints: List<String>
         get() = runCatching { claims.getStringListClaim("authority_hints") }.getOrNull().orEmpty()
@@ -118,6 +132,9 @@ internal class EntityStatement(
             }
             return jwksOf(container)
         }
+
+    // The numbers of the three claims below come with no decimal part where they have none:
+    // see [withWholeNumbers].
 
     /** The full `metadata` claim, if any. Absent is fine; malformed fails the chain. */
     val metadata: Map<*, *>?
@@ -152,8 +169,10 @@ internal class EntityStatement(
         // membership must be checked on the claims map, and a PRESENT claim must be a
         // non-null JSON object — anything else fails the chain.
         if (!claims.claims.containsKey(name)) return null
-        return runCatching { claims.getJSONObjectClaim(name) }.getOrNull()
-            ?: trustFail("entity statement claim $name is malformed")
+        val claim =
+            runCatching { claims.getJSONObjectClaim(name) }.getOrNull()
+                ?: trustFail("entity statement claim $name is malformed")
+        return claim.mapValues { (_, value) -> withWholeNumbers(value) }
     }
 
     /** Whether the payload names [claim] at all, whatever its value. */
@@ -174,7 +193,9 @@ private fun typIsEntityStatement(jwt: SignedJWT): Boolean =
 
 /**
  * Parses [serialized] as an entity statement — a JWT typed `entity-statement+jwt` whose
- * payload is a JSON object listing no `crit` claim — without verifying its signature.
+ * payload is a JSON object listing no `crit` claim — without verifying its signature. A
+ * subordinate statement must not repeat a member name in the directives it gives either:
+ * see [requireNoRepeatedNames].
  */
 internal fun parseStatement(serialized: String): EntityStatement {
     val jwt =
@@ -197,7 +218,10 @@ internal fun parseStatement(serialized: String): EntityStatement {
     if (claims.claims.containsKey("crit")) {
         trustFail("an entity statement lists critical claims this library does not understand")
     }
-    return EntityStatement(serialized, jwt)
+    val statement = EntityStatement(serialized, jwt)
+    // Only after jwtClaimsSet: the scan needs text Nimbus has parsed.
+    if (statement.issuer != statement.subject) requireNoRepeatedNames(jwt.payload.toString())
+    return statement
 }
 
 /** The keys of the JWK Set [container] that parse; an entry that does not is left out. */

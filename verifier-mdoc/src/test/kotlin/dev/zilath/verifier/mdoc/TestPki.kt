@@ -18,14 +18,20 @@ package dev.zilath.verifier.mdoc
 
 import org.bouncycastle.asn1.DERNull
 import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x509.AuthorityKeyIdentifier
 import org.bouncycastle.asn1.x509.BasicConstraints
+import org.bouncycastle.asn1.x509.ExtendedKeyUsage
 import org.bouncycastle.asn1.x509.Extension
 import org.bouncycastle.asn1.x509.GeneralName
 import org.bouncycastle.asn1.x509.GeneralSubtree
+import org.bouncycastle.asn1.x509.KeyPurposeId
 import org.bouncycastle.asn1.x509.KeyUsage
 import org.bouncycastle.asn1.x509.NameConstraints
+import org.bouncycastle.asn1.x509.SubjectKeyIdentifier
+import org.bouncycastle.cert.X509v3CertificateBuilder
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
+import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import java.math.BigInteger
 import java.security.KeyPair
@@ -48,11 +54,14 @@ internal class TestCertificate(
 internal object TestPki {
     private var serial = 1L
 
-    /** A P-256 key pair, or a 2048-bit one when [algorithm] is RSA. */
-    fun keyPair(algorithm: String = "EC"): KeyPair =
+    /** A P-256 key pair, or an RSA one of [rsaBits] when [algorithm] is RSA. */
+    fun keyPair(
+        algorithm: String = "EC",
+        rsaBits: Int = 2048,
+    ): KeyPair =
         KeyPairGenerator
             .getInstance(algorithm)
-            .apply { initialize(if (algorithm == "RSA") 2048 else 256) }
+            .apply { initialize(if (algorithm == "RSA") rsaBits else 256) }
             .generateKeyPair()
 
     /**
@@ -62,7 +71,10 @@ internal object TestPki {
      * distinguished name, which [name] alone makes a common name. [pathLength] limits the CAs
      * below a CA certificate. [permittedSubtree], a directory name, makes a critical
      * NameConstraints extension that permits only that subtree; [malformedNameConstraints]
-     * puts one that is not a NameConstraints at all.
+     * puts one that is not a NameConstraints at all. [signatureAlgorithm] is the one the
+     * certificate is signed with, SHA-256 with the signer's key unless told otherwise.
+     * [subjectKeyId] and [authorityKeyId] make the two key identifier extensions, and
+     * [criticalUsage] a critical extended key usage of that purpose alone.
      */
     @Suppress("LongParameterList") // test factory: every parameter is an independent, defaulted axis
     fun certificate(
@@ -76,6 +88,10 @@ internal object TestPki {
         pathLength: Int? = null,
         permittedSubtree: String? = null,
         malformedNameConstraints: Boolean = false,
+        signatureAlgorithm: String? = null,
+        subjectKeyId: ByteArray? = null,
+        authorityKeyId: AuthorityKeyIdentifier? = null,
+        criticalUsage: KeyPurposeId? = null,
     ): TestCertificate {
         val subjectName = X500Name(subject)
         val signer = issuer?.keys ?: keys
@@ -95,10 +111,25 @@ internal object TestPki {
             builder.addExtension(Extension.nameConstraints, true, NameConstraints(arrayOf(subtree), null))
         }
         if (malformedNameConstraints) builder.addExtension(Extension.nameConstraints, false, DERNull.INSTANCE)
+        builder.addIdentifiers(subjectKeyId, authorityKeyId, criticalUsage)
         val usage = if (ca) KeyUsage.keyCertSign else KeyUsage.digitalSignature
         builder.addExtension(Extension.keyUsage, true, KeyUsage(usage))
-        val algorithm = if (signer.private.algorithm == "RSA") "SHA256withRSA" else "SHA256withECDSA"
-        val holder = builder.build(JcaContentSignerBuilder(algorithm).build(signer.private))
+        val algorithm =
+            signatureAlgorithm ?: if (signer.private.algorithm == "RSA") "SHA256withRSA" else "SHA256withECDSA"
+        val contentSigner = JcaContentSignerBuilder(algorithm)
+        // The JDK has no name for RSASSA-PSS by hash: Bouncy Castle signs those.
+        if (algorithm.endsWith("MGF1")) contentSigner.setProvider(BouncyCastleProvider())
+        val holder = builder.build(contentSigner.build(signer.private))
         return TestCertificate(JcaX509CertificateConverter().getCertificate(holder), keys)
+    }
+
+    private fun X509v3CertificateBuilder.addIdentifiers(
+        subjectKeyId: ByteArray?,
+        authorityKeyId: AuthorityKeyIdentifier?,
+        criticalUsage: KeyPurposeId?,
+    ) {
+        subjectKeyId?.let { addExtension(Extension.subjectKeyIdentifier, false, SubjectKeyIdentifier(it)) }
+        authorityKeyId?.let { addExtension(Extension.authorityKeyIdentifier, false, it) }
+        criticalUsage?.let { addExtension(Extension.extendedKeyUsage, true, ExtendedKeyUsage(it)) }
     }
 }

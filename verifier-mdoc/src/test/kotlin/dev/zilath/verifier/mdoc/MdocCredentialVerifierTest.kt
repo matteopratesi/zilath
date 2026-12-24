@@ -34,6 +34,7 @@ import org.multipaz.cbor.Cbor
 import org.multipaz.cbor.CborArray
 import org.multipaz.cbor.CborMap
 import org.multipaz.cbor.DataItem
+import org.multipaz.cbor.IndefLengthTstr
 import org.multipaz.cbor.Tstr
 import org.multipaz.cbor.Uint
 import org.multipaz.cbor.toDataItem
@@ -251,6 +252,15 @@ class MdocCredentialVerifierTest {
     }
 
     @Test
+    fun `a key of indefinite length is malformed, wherever it is in the response`() {
+        val document = (valid().items.getValue(Tstr("documents")) as CborArray).items.single() as CborMap
+        val twin = IndefLengthTstr(listOf("docType")) to Cbor.encode(Tstr("another.doctype"))
+        val oneDocument = byteArrayOf(0x81.toByte()) + encodedMap(*document.encodedPairs(), twin)
+        val response = encodedMap(*valid().with("documents", null).encodedPairs(), Tstr("documents") to oneDocument)
+        assertRejected(verify(encoded(response)), RejectionReason.MALFORMED, MdocPhrases.NOT_AS_ENCODED)
+    }
+
+    @Test
     fun `an item not in its shortest form is malformed too, which is what refusing a key sent twice costs`() {
         // Status 0 with a one-byte argument, 0x18 0x00, where the shortest form is 0x00.
         val bytes = Cbor.encode(valid())
@@ -341,8 +351,10 @@ class MdocCredentialVerifierTest {
                 wallet.deviceResponse(binding, nonce, issuerAlgorithm = (-35).toDataItem()),
                 TestWallet(EcCurve.P384).deviceResponse(binding, nonce, issuerAlgorithm = (-7).toDataItem()),
                 TestWallet(EcCurve.P521).deviceResponse(binding, nonce, issuerAlgorithm = (-35).toDataItem()),
-                // ESP256, the fully specified form of ES256, and EdDSA: valid COSE, not on the list.
-                wallet.deviceResponse(binding, nonce, issuerAlgorithm = (-9).toDataItem()),
+                // The fully specified forms of RFC 9864 name their curve, and EdDSA is not on the list.
+                wallet.deviceResponse(binding, nonce, issuerAlgorithm = (-51).toDataItem()),
+                TestWallet(EcCurve.P384).deviceResponse(binding, nonce, issuerAlgorithm = (-9).toDataItem()),
+                TestWallet(EcCurve.P521).deviceResponse(binding, nonce, issuerAlgorithm = (-51).toDataItem()),
                 TestWallet(EcCurve.ED25519).deviceResponse(binding, nonce, issuerAlgorithm = (-8).toDataItem()),
                 wallet.deviceResponse(binding, nonce, issuerAlgorithm = null),
                 wallet.deviceResponse(binding, nonce, issuerAlgorithm = Tstr("ES256")),
@@ -434,7 +446,7 @@ class MdocCredentialVerifierTest {
             listOf(
                 wallet.deviceResponse(binding, nonce, deviceAlgorithm = (-35).toDataItem()),
                 wallet.deviceResponse(binding, nonce, deviceCurve = EcCurve.P384, deviceAlgorithm = (-7).toDataItem()),
-                wallet.deviceResponse(binding, nonce, deviceAlgorithm = (-9).toDataItem()),
+                wallet.deviceResponse(binding, nonce, deviceAlgorithm = (-51).toDataItem()),
                 wallet.deviceResponse(binding, nonce, deviceAlgorithm = Uint(ULong.MAX_VALUE - 6UL)),
                 wallet.deviceResponse(binding, nonce, deviceAlgorithm = null),
                 wallet.deviceResponse(

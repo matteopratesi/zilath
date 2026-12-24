@@ -82,9 +82,9 @@ private fun checkSignatureAlgorithms(
  * key binding's signature with the `cnf` key and its `sd_hash` (these three in the EUDI
  * library); disclosure names, and no top-level envelope claim behind a disclosure; the
  * issuer's authorisation for the type and the type requested; temporal validity against the
- * injected clock; the key binding's `typ`, audience, nonce and freshness; the depth of the
- * credential as it will be recreated, the disclosures applied, and every envelope claim kept
- * in plaintext at any depth; the claims the request asked
+ * injected clock; the key binding's `typ`, audience, nonce, freshness and dates; the depth of
+ * the credential as it will be recreated, the disclosures applied, and every envelope claim
+ * kept in plaintext at any depth; the claims the request asked
  * for ([VerificationContext.requestedClaims]); revocation via [StatusChecker]. What a
  * verified presentation hands over is an allowlist: see [VerificationResult.Verified].
  *
@@ -209,6 +209,7 @@ class SdJwtVcCredentialVerifier : CredentialVerifier {
      * no value taken from the credential — not even a timestamp. The reason code says what
      * failed; the exact instant is the holder's, not the log's.
      */
+    @OptIn(InternalZilathApi::class)
     private fun checkTemporalValidity(
         issuerJwt: SignedJWT,
         ctx: VerificationContext,
@@ -239,11 +240,11 @@ class SdJwtVcCredentialVerifier : CredentialVerifier {
     }
 
     /**
-     * Audience, nonce and freshness. The key binding's signature under the `cnf` key and its
-     * `sd_hash` are checked by the EUDI library before this runs (`MustBePresentAndValid`),
-     * with the digest `_sd_alg` names, as RFC 9901 §4.3 requires. Zilath used to recompute
-     * `sd_hash` in SHA-256 whatever `_sd_alg` said: redundant for SHA-256, and for an issuer
-     * using sha-384 or sha-512 a rejection of every genuine presentation, blamed on the
+     * Audience, nonce, freshness and the key binding's own dates. The key binding's signature
+     * under the `cnf` key and its `sd_hash` are checked by the EUDI library before this runs
+     * (`MustBePresentAndValid`), with the digest `_sd_alg` names, as RFC 9901 §4.3 requires. Zilath used
+     * to recompute `sd_hash` in SHA-256 whatever `_sd_alg` said: redundant for SHA-256, and for
+     * an issuer using sha-384 or sha-512 a rejection of every genuine presentation, blamed on the
      * wallet (fourth internal review).
      *
      * Exactly one audience. RFC 9901 §4.3 says `aud` MUST be a single string, and IT-Wallet
@@ -267,9 +268,45 @@ class SdJwtVcCredentialVerifier : CredentialVerifier {
             reject(RejectionReason.NONCE_MISMATCH, "key binding nonce does not match the transaction")
         }
         checkKeyBindingFreshness(kbJwt, ctx)
+        checkKeyBindingDates(kbJwt, ctx)
+    }
+
+    /**
+     * RFC 9901 §7.3 asks the key binding to be a valid JWT by RFC 7519 too: an `exp` or an
+     * `nbf` it carries is held to. The tolerance is [VerificationContext.keyBindingMaxAge],
+     * the drift already allowed to the wallet's clock on `iat`, and not the issuer's minute:
+     * with that, a wallet running a few minutes slow that sets a short `exp` would be refused.
+     * Compared as distances, which no window can overflow.
+     */
+    @OptIn(InternalZilathApi::class)
+    private fun checkKeyBindingDates(
+        kbJwt: SignedJWT,
+        ctx: VerificationContext,
+    ) {
+        val now = ctx.clock.instant()
+        val payload = kbJwt.payload.toJSONObject()
+        when (val exp = numericDateClaim(payload, "exp")) {
+            NumericDateClaim.Absent -> Unit
+            NumericDateClaim.Invalid ->
+                reject(RejectionReason.INVALID_KEY_BINDING, "key binding exp is not a plausible date")
+            is NumericDateClaim.At ->
+                if (Duration.between(exp.instant, now) > ctx.keyBindingMaxAge) {
+                    reject(RejectionReason.INVALID_KEY_BINDING, "key binding is expired")
+                }
+        }
+        when (val nbf = numericDateClaim(payload, "nbf")) {
+            NumericDateClaim.Absent -> Unit
+            NumericDateClaim.Invalid ->
+                reject(RejectionReason.INVALID_KEY_BINDING, "key binding nbf is not a plausible date")
+            is NumericDateClaim.At ->
+                if (Duration.between(now, nbf.instant) > ctx.keyBindingMaxAge) {
+                    reject(RejectionReason.INVALID_KEY_BINDING, "key binding is not yet valid")
+                }
+        }
     }
 
     /** An `iat` outside the representable range is, a fortiori, outside the window. */
+    @OptIn(InternalZilathApi::class)
     private fun checkKeyBindingFreshness(
         kbJwt: SignedJWT,
         ctx: VerificationContext,

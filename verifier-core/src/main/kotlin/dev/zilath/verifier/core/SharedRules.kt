@@ -109,6 +109,10 @@ fun acceptableJwsVerifierFor(key: JWK): JWSVerifier? =
  * first and is not a fallback: a signature that is mathematically valid under a trusted key
  * but made with an unlisted algorithm (`RS256` under a 3072-bit RSA key, say) is refused.
  *
+ * Under an RSA key the signature must also be as long as the modulus (RFC 8017 §8.1.2, step
+ * 1). The default JCA provider demands it and others do not, and the answer must not depend
+ * on which one comes first. It does not make a signature's serialization unique.
+ *
  * A key that cannot produce a verifier, or that throws while verifying (an EC key against
  * a PS256 signature, say), simply does not count as a match — so an unusable key can never
  * turn into an accepted signature, nor stop the next key from being tried.
@@ -120,8 +124,25 @@ fun verifiesWithAnyAcceptableKey(
 ): Boolean =
     isAcceptedJwsAlgorithm(jwt.header.algorithm) &&
         keys.any { key ->
-            runCatching { acceptableJwsVerifierFor(key)?.let(jwt::verify) == true }.getOrDefault(false)
+            runCatching {
+                hasSignatureLengthOf(jwt, key) && acceptableJwsVerifierFor(key)?.let(jwt::verify) == true
+            }.getOrDefault(false)
         }
+
+/** Whether [jwt]'s signature is as long as [key] makes them; only an RSA key fixes it here. */
+private fun hasSignatureLengthOf(
+    jwt: SignedJWT,
+    key: JWK,
+): Boolean {
+    if (key.keyType != KeyType.RSA) return true
+    val bits =
+        key
+            .toRSAKey()
+            .modulus
+            .decodeToBigInteger()
+            .bitLength()
+    return jwt.signature.decode().size == (bits + Byte.SIZE_BITS - 1) / Byte.SIZE_BITS
+}
 
 /**
  * Compares a JOSE `typ` header against the media subtype [expected] (`statuslist+jwt`,
@@ -145,10 +166,10 @@ fun mediaTypeMatches(
 
 /**
  * [value] as a URI when it is safe to hand to a fetcher, otherwise null: HTTPS with a
- * non-empty host, no fragment, no userinfo; plain `http` only for the exact localhost
- * names. IP-literal hosts other than loopback are refused too: federation entities and
- * status list issuers live behind names, and a bare address in a signed document is the
- * shape a reach for something internal takes (SSRF). A query string is left to the caller
+ * non-empty host, no fragment, no userinfo, a port, if any, from 1 to 65535; plain `http` only
+ * for the exact localhost names. IP-literal hosts other than loopback are refused too:
+ * federation entities and status list issuers live behind names, and a bare address in a
+ * signed document is the shape a reach for something internal takes (SSRF). A query string is left to the caller
  * to allow or refuse.
  *
  * What this CANNOT catch is a hostname that resolves to an internal address — the library
@@ -164,6 +185,7 @@ fun usableHttpsUriOrNull(value: String): URI? {
         !host.isNullOrBlank() &&
             uri.userInfo == null &&
             uri.fragment == null &&
+            (uri.port == -1 || uri.port in PORTS) &&
             (host in LOCALHOST_HOSTS || !isIpLiteral(host)) &&
             (uri.scheme == "https" || (uri.scheme == "http" && host in LOCALHOST_HOSTS))
     return if (usable) uri else null
@@ -218,6 +240,11 @@ private const val PARAGRAPH_SEPARATOR = '\u2029'
  * the whole class costs no legitimate entity.
  */
 private fun isIpLiteral(host: String): Boolean = host.startsWith("[") || NUMERIC_HOST.matches(host)
+
+/** The ports a URL may name; -1, none named, is allowed apart from these. */
+private val PORTS = 1..MAX_PORT
+
+private const val MAX_PORT = 65_535
 
 private val NUMERIC_HOST = Regex("""[0-9.]+""")
 

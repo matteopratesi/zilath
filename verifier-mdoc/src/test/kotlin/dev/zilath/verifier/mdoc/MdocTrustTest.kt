@@ -24,6 +24,7 @@ import com.nimbusds.jose.jwk.KeyUse
 import com.nimbusds.jose.jwk.OctetKeyPair
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator
 import com.nimbusds.jose.util.Base64URL
+import dev.zilath.verifier.core.CredentialFormat
 import dev.zilath.verifier.core.IssuerTrustInput
 import dev.zilath.verifier.core.MdocRequestBinding
 import dev.zilath.verifier.core.RejectionReason
@@ -124,7 +125,8 @@ class MdocTrustTest {
             val signer = certifiedBy(ca, "O=Issuer,CN=Document signer")
             for (anchor in listOf(root, signer)) {
                 val trust = X509TrustEvaluator(listOf(X509TrustAnchor(anchor.certificate)), MdocFixtures.CLOCK)
-                val input = IssuerTrustInput(null, null, listOf(signer.encoded, ca.encoded))
+                val sent = listOf(signer.encoded, ca.encoded)
+                val input = IssuerTrustInput(null, null, sent, format = CredentialFormat.MDOC)
                 assertThat(trust.evaluate(input)).isInstanceOf(TrustDecision.Trusted::class.java)
                 val result = verify(presentedWith(signer, ca), context(trust))
                 if (constraint == null) {

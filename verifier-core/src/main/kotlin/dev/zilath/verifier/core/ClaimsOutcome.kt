@@ -41,13 +41,24 @@ import kotlinx.serialization.json.JsonObject
  * The claims [VerificationResult.Verified] carries for [recreated], given what the request
  * asked for. Rejects with [RejectionReason.QUERY_NOT_SATISFIED] when [requested] is not
  * satisfied: see [VerificationContext.requestedClaims].
+ *
+ * Rejects with [RejectionReason.DISCLOSURE_TAMPERED] when what would be handed over still
+ * has a member named `_sd` or `...` at any depth: RFC 9901 §4.1 keeps those names for
+ * digests, and one the library did not process would reach the application, a withheld
+ * element's digest with it. Only the outcome is looked at, so that such a defect in a claim
+ * nobody asked for refuses nobody.
  */
 internal fun outcomeClaims(
     recreated: RecreatedClaims,
     requested: RequestedClaims?,
 ): JsonObject {
     val kept = if (requested == null) recreated.disclosedPaths else satisfiedPathsOrReject(recreated, requested)
-    return withoutEnvelope(keptOnly(recreated.claims, kept + ALWAYS_KEPT.map { listOf(ClaimPathSegment.Key(it)) }))
+    val always = ALWAYS_KEPT.map { listOf(ClaimPathSegment.Key(it)) }
+    val claims = withoutEnvelope(keptOnly(recreated.claims, kept + always))
+    if (holdsReservedName(claims)) {
+        reject(RejectionReason.DISCLOSURE_TAMPERED, "a claim to hand over holds a reserved key")
+    }
+    return claims
 }
 
 /**
@@ -124,8 +135,7 @@ private fun satisfiedPaths(
             val paths =
                 selectionOf(claims, claim.path)
                     ?.filter { (path, element) -> path !in incomplete || holdsPrimitive(element) }
-                    // JSON equality is type and value, as §6.3 asks: true is not "true", 1 is not "1".
-                    ?.filter { (_, element) -> claim.values == null || claim.values.any { it == element } }
+                    ?.filter { (_, element) -> claim.values == null || claim.values.any { equalsInJson(it, element) } }
                     ?.map { (path, _) -> path }
                     .orEmpty()
             claim to paths

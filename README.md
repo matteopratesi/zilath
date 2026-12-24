@@ -73,7 +73,8 @@ dependencies {
 }
 ```
 
-Artifacts are signed with key [`392ABDC140E3041A`](https://keys.openpgp.org/search?q=392ABDC140E3041A).
+Artifacts are signed with key
+[`6A20 7A58 428B C47B A9AC 0029 392A BDC1 40E3 041A`](https://keys.openpgp.org/search?q=6A207A58428BC47BA9AC0029392ABDC140E3041A).
 
 **The API is not frozen.** This is a `0.x` line: anything can still move between minor
 versions, and the [changelog](CHANGELOG.md) calls out separately every change that alters

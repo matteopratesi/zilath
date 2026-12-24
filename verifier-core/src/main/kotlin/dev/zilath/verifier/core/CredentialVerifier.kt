@@ -50,20 +50,27 @@ sealed interface RawPresentation {
     /** An SD-JWT VC in compact serialization: `issuer-jwt~disclosure1~...~kb-jwt`. */
     data class SdJwtVcPresentation(
         val compactSerialization: String,
-    ) : RawPresentation
+    ) : RawPresentation {
+        /** The length only: a presentation is the holder's data. */
+        override fun toString(): String = "SdJwtVcPresentation(length=${compactSerialization.length})"
+    }
 
     /** An ISO/IEC 18013-5 DeviceResponse, base64url: `verifier-mdoc` verifies it. */
     data class MdocPresentation(
         val deviceResponseBase64Url: String,
-    ) : RawPresentation
+    ) : RawPresentation {
+        /** The length only: a presentation is the holder's data. */
+        override fun toString(): String = "MdocPresentation(length=${deviceResponseBase64Url.length})"
+    }
 }
 
 /** Everything the verifier needs to judge a single presentation. */
 data class VerificationContext(
     /**
-     * The nonce this transaction challenged the wallet with. A verifier only compares it: it
-     * is the caller that mints an unpredictable one for each request and accepts it once, as
-     * the flows of `verifier-openid4vp` do.
+     * The nonce this transaction challenged the wallet with; not blank. A verifier only
+     * compares it, so freshness and single use are the caller's: mint a random one for each
+     * request, accept it once, and pass [expectedVcts] and [requestedClaims] as well, or use
+     * a flow of `verifier-openid4vp`, which does all of it.
      */
     val expectedNonce: String,
     /**
@@ -79,7 +86,11 @@ data class VerificationContext(
     val clock: Clock,
     val trustEvaluator: TrustEvaluator,
     val statusChecker: StatusChecker,
-    /** Maximum accepted distance between the key binding `iat` and now, in both directions. */
+    /**
+     * Maximum accepted distance between the key binding `iat` and now, in both directions;
+     * positive. The key binding's `exp` and `nbf`, when it has them, are given the same
+     * tolerance.
+     */
     val keyBindingMaxAge: Duration = DEFAULT_KEY_BINDING_MAX_AGE,
     /**
      * The credential types this request will accept, from the DCQL query's `vct_values`.
@@ -103,8 +114,8 @@ data class VerificationContext(
      * satisfied. A requested claim is satisfied when its path selects something in the
      * credential (OpenID4VP 1.0 §7) that answers it and, when it names
      * [RequestedClaim.values], something that answers equals one of them in type and value
-     * (§6.3). A selected primitive answers, a disclosed JSON null included; a null in the plaintext
-     * of the payload's top level is read as an absent claim. An object or array answers too
+     * (§6.3): two numbers are equal however they are written. A selected primitive answers, a
+     * JSON null included, disclosed or in plaintext. An object or array answers too
      * when it has a primitive at some depth beneath it. One with none answers only if nothing was
      * left out of it: where its signed form holds, at any depth, a digest that no disclosure
      * matched, it does not answer, as a claim that is absent. That also refuses a holder
@@ -130,6 +141,8 @@ data class VerificationContext(
     val mdocBinding: MdocRequestBinding? = null,
 ) {
     init {
+        require(expectedNonce.isNotBlank()) { "the expected nonce must not be blank" }
+        require(keyBindingMaxAge > Duration.ZERO) { "keyBindingMaxAge must be positive" }
         require(expectedAudiences.isNotEmpty()) { "at least one expected audience is required" }
         require(expectedAudiences.none { it.isBlank() }) { "an expected audience must not be blank" }
         require(mdocBinding != null || requestedClaims?.claims.orEmpty().none { it.indexesAnArray() }) {
@@ -138,6 +151,14 @@ data class VerificationContext(
     }
 
     private fun RequestedClaim.indexesAnArray(): Boolean = path.any { it is ClaimPathSegment.Index }
+
+    /** Everything but the nonce, which whoever reads a log must not get. */
+    override fun toString(): String =
+        "VerificationContext(expectedAudiences=$expectedAudiences, clock=$clock, " +
+            "trustEvaluator=$trustEvaluator, statusChecker=$statusChecker, " +
+            "keyBindingMaxAge=$keyBindingMaxAge, expectedVcts=$expectedVcts, " +
+            "requestedClaims=$requestedClaims, presentationLimits=$presentationLimits, " +
+            "mdocBinding=$mdocBinding)"
 
     companion object {
         val DEFAULT_KEY_BINDING_MAX_AGE: Duration = Duration.ofMinutes(5)
@@ -190,7 +211,10 @@ sealed interface VerificationResult {
  */
 data class DisclosedClaims(
     val claims: JsonObject,
-)
+) {
+    /** The names of the claims only: their values are the holder's, not a log's. */
+    override fun toString(): String = "DisclosedClaims(claims=${claims.keys})"
+}
 
 /**
  * Why a presentation was rejected.

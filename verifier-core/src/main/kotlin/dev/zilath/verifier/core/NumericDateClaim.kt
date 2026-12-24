@@ -28,8 +28,11 @@ import kotlin.math.floor
  * `iat = 18446745861275152`, which Nimbus turned into "a few hundred milliseconds ago", and
  * it passed the freshness window. The range is checked here, on the number, before anything
  * becomes an [Instant].
+ *
+ * Shared with the other modules, whose statements and trust marks carry the same claims.
  */
-internal sealed interface NumericDateClaim {
+@InternalZilathApi
+sealed interface NumericDateClaim {
     /** The claim is not in the payload. */
     data object Absent : NumericDateClaim
 
@@ -51,7 +54,8 @@ internal sealed interface NumericDateClaim {
  * as seconds), not a number, JSON null — is [NumericDateClaim.Invalid], and every caller
  * treats that as failure.
  */
-internal fun numericDateClaim(
+@InternalZilathApi
+fun numericDateClaim(
     payload: Map<String, Any?>,
     name: String,
 ): NumericDateClaim {

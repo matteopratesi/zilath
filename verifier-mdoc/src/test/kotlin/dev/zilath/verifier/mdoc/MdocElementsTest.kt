@@ -41,6 +41,7 @@ import org.multipaz.cbor.CborArray
 import org.multipaz.cbor.CborDouble
 import org.multipaz.cbor.CborMap
 import org.multipaz.cbor.DataItem
+import org.multipaz.cbor.IndefLengthBstr
 import org.multipaz.cbor.IndefLengthTstr
 import org.multipaz.cbor.Nint
 import org.multipaz.cbor.Simple
@@ -128,6 +129,46 @@ class MdocElementsTest {
                 encodedMap(*mso.encodedPairs(), IndefLengthTstr(listOf("status")) to Cbor.encode(statusList()))
             }
         assertRefused(RejectionReason.MALFORMED, MdocPhrases.MSO_NOT_AS_ENCODED, hiddenStatus)
+    }
+
+    /** The Mobile Security Object with a member more, under [key], in its `validityInfo`. */
+    private fun withValidityMember(key: DataItem) =
+        withMso { mso ->
+            val validity = mso.items.getValue(Tstr("validityInfo")) as CborMap
+            val written = encodedMap(*validity.encodedPairs(), key to Cbor.encode(Tstr("2020-01-01T00:00:00Z")))
+            val pairs = mso.encodedPairs().map { if (it.first == Tstr("validityInfo")) it.first to written else it }
+            encodedMap(*pairs.toTypedArray())
+        }
+
+    @Test
+    fun `a key of indefinite length inside the Mobile Security Object is refused, a plain one is not`() {
+        assertVerified(result(withValidityMember(Tstr("another"))))
+        val twins =
+            listOf(
+                IndefLengthTstr(listOf("validFrom")),
+                IndefLengthTstr(listOf("another")),
+                IndefLengthBstr(listOf(byteArrayOf(1))),
+            )
+        for (key in twins) {
+            assertRefused(RejectionReason.MALFORMED, MdocPhrases.MSO_NOT_AS_ENCODED, withValidityMember(key))
+        }
+    }
+
+    @Test
+    fun `a requested element with a key of indefinite length is refused`() {
+        val twin =
+            encodedMap(
+                Tstr("digestID") to Cbor.encode(0.toDataItem()),
+                Tstr("random") to Cbor.encode(Bstr(ITEM_RANDOM)),
+                Tstr("elementIdentifier") to Cbor.encode(Tstr(AGE)),
+                Tstr("elementValue") to Cbor.encode(Simple.TRUE),
+                IndefLengthTstr(listOf("elementValue")) to Cbor.encode(Simple.FALSE),
+            )
+        assertRefused(
+            RejectionReason.MALFORMED,
+            MdocPhrases.ELEMENT_NOT_AS_SIGNED,
+            presenting(mapOf(DOC_TYPE to listOf(twin))),
+        )
     }
 
     @Test

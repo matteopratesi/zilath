@@ -245,4 +245,45 @@ class StatementValidationTest {
         assertThatIllegalArgumentException()
             .isThrownBy { TrustAnchorConfig(ANCHOR_ID, listOf(anchorKey.toPublicJWK(), twin.toPublicJWK())) }
     }
+
+    @Test
+    fun `an exp or iat too large to be a date is refused, not wrapped round to one`() {
+        // Times 1000, which is what a Date holds, 2^61 more seconds wrap to the same instant.
+        val wrap = 1L shl 61
+        val now = TestVectors.NOW.epochSecond
+        val windows = listOf("exp" to (now - 600 to now + 3600 + wrap), "iat" to (now - 600 + wrap to now + 3600))
+        for ((claim, window) in windows) {
+            val keys =
+                com.nimbusds.jose.util.JSONObjectUtils
+                    .toJSONString(jwksClaim(leafFederationKey))
+            val payload =
+                """{"iss":"$ANCHOR_ID","sub":"$LEAF_ID","iat":${window.first},"exp":${window.second},""" +
+                    """"jwks":$keys}"""
+            val statement = FederationFixtures.signedRawStatement(anchorKey, payload)
+            assertThat(untrustedReason(decide(listOf(leafConfiguration(), statement))))
+                .describedAs(claim)
+                .contains("$claim is not a valid date")
+        }
+    }
+
+    @Test
+    fun `a subordinate statement may outlast the configured maximum by the minute of skew`() {
+        fun lasting(seconds: Long) =
+            signedStatement(
+                anchorKey,
+                ANCHOR_ID,
+                LEAF_ID,
+                issuedAtOffsetSeconds = -600,
+                expiresInSeconds = seconds - 600,
+            ) { claim("jwks", jwksClaim(leafFederationKey)) }
+
+        val day = 86_400L
+        for (seconds in listOf(day, day + 1, day + 60)) {
+            assertThat(trustedKeyIds(decide(listOf(leafConfiguration(), lasting(seconds)))))
+                .describedAs("%s s", seconds)
+                .containsExactly(issuerKid)
+        }
+        assertThat(untrustedReason(decide(listOf(leafConfiguration(), lasting(day + 61)))))
+            .contains("configured maximum of PT24H")
+    }
 }

@@ -44,7 +44,7 @@ class HttpFederationFetcher(
     FederationHostsListener {
     override fun fetch(url: String): String =
         try {
-            documents.fetch(url)
+            documents.fetch(url, "application/entity-statement+jwt")
         } catch (notFound: DocumentNotFoundException) {
             throw FederationDocumentNotFoundException(notFound.message, notFound)
         }

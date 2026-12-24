@@ -61,12 +61,15 @@ private val ARRAY_PARAMETER_OPERATORS = setOf("add", "subset_of", "superset_of")
  * on each superior's policy AND on the merged one: a combination that no single superior
  * wrote can still arise from two of them, and it must fail the same way (§6.1.4.1).
  */
-internal fun validateOperators(operators: Map<String, Any?>) {
+internal fun validateOperators(
+    parameter: String,
+    operators: Map<String, Any?>,
+) {
     validateOperands(operators)
     validateCombinations(operators)
     if (operators.containsKey("value")) {
         validateValueShape(operators)
-        validateValueRelationships(operators)
+        validateValueRelationships(parameter, operators)
     }
 }
 
@@ -123,10 +126,14 @@ private fun validateValueShape(operators: Map<String, Any?>) {
 }
 
 /** OID-FED §6.1.3.1.1: a forced `value` must satisfy every operator it is combined with. */
-private fun validateValueRelationships(operators: Map<String, Any?>) {
+private fun validateValueRelationships(
+    parameter: String,
+    operators: Map<String, Any?>,
+) {
     val value = operators["value"]
+    // one_of picks a single value: a scope is compared as the string it resolves to.
     operators["one_of"]?.let {
-        if (value !in asList(it)) trustFail("metadata_policy value is not among one_of")
+        if (asScopeString(parameter, value) !in asList(it)) trustFail("metadata_policy value is not among one_of")
     }
     operators["subset_of"]?.let {
         if (!asList(it).containsAll(asList(value))) {

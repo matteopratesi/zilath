@@ -324,6 +324,22 @@ class HttpDocumentFetcherTest {
     }
 
     @Test
+    fun `a port beyond 65535 is refused as any unusable url`() {
+        assertThatThrownBy { fetcher().fetch("https://public.example:70000/status/1") }
+            .isInstanceOf(UnusableUrlException::class.java)
+    }
+
+    @Test
+    fun `the timeouts are at most an hour`() {
+        val beyond = Duration.ofHours(1).plusMillis(1)
+        assertThatThrownBy { HttpDocumentFetcher(connectTimeout = beyond) }
+            .isInstanceOf(IllegalArgumentException::class.java)
+        assertThatThrownBy { HttpDocumentFetcher(totalTimeout = beyond) }
+            .isInstanceOf(IllegalArgumentException::class.java)
+        HttpDocumentFetcher(connectTimeout = Duration.ofHours(1), totalTimeout = Duration.ofHours(1))
+    }
+
+    @Test
     fun `the bounds must be positive`() {
         assertThatThrownBy { HttpDocumentFetcher(connectTimeout = Duration.ZERO) }
             .isInstanceOf(IllegalArgumentException::class.java)

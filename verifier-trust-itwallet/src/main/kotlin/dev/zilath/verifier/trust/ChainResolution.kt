@@ -27,11 +27,14 @@ import java.time.Instant
 
 /**
  * A superior's [statement] about the entity below it, and the [fetchEndpoint] it was fetched from:
- * null for the copy a provided chain carries, taken because the superior did not answer.
+ * null for the copy a provided chain carries, taken because the superior did not answer. The
+ * [superiorConfiguration] is that superior's own, the one that said where to fetch the statement:
+ * null for a carried copy.
  */
 internal class Link(
     val statement: EntityStatement,
     val fetchEndpoint: String?,
+    val superiorConfiguration: EntityStatement?,
 )
 
 /**
@@ -59,7 +62,10 @@ internal class ValidatedChain(
                 links.dropLast(1).flatMap { listOfNotNull(it.statement.issuer, it.fetchEndpoint) }
 }
 
-/** The chain [leaf] and [links] make for [issuer], once [validateChain] accepts it; fails as that does. */
+/**
+ * The chain [leaf] and [links] make for [issuer], once [validateChain] accepts it and every
+ * intermediate's configuration fetched on the way verifies; fails as those do.
+ */
 private fun validated(
     leaf: EntityStatement,
     isLeafFetched: Boolean,
@@ -69,6 +75,10 @@ private fun validated(
 ): ValidatedChain {
     val statements = listOf(leaf) + links.map { it.statement }
     val decision = validateChain(statements.map { it.serialized }, issuer, rules)
+    // The last link is the anchor's, whose configuration was verified before it was used.
+    links.dropLast(1).forEach { link ->
+        link.superiorConfiguration?.let { requireGenuineIntermediateConfiguration(it, rules) }
+    }
     return ValidatedChain(leaf, isLeafFetched, links, decision)
 }
 
@@ -209,7 +219,7 @@ internal fun refreshAlongProvidedPath(
         provided.subordinates.reversed().map { carried ->
             unlessSilent {
                 documents.linkFrom(documents.superiorConfiguration(carried.issuer, rules), carried.subject)
-            } ?: Link(carried, fetchEndpoint = null)
+            } ?: Link(carried, fetchEndpoint = null, superiorConfiguration = null)
         }
     val fetchedLeaf = unlessSilent { documents.configurationOf(provided.leaf.subject) }
     return validated(
@@ -238,7 +248,7 @@ private fun FederationDocuments.linkFrom(
     val endpoint =
         superiorConfiguration.federationFetchEndpoint
             ?: trustFail("a superior exposes no federation_fetch_endpoint")
-    return Link(statementAbout(subject, endpoint), endpoint)
+    return Link(statementAbout(subject, endpoint), endpoint, superiorConfiguration)
 }
 
 /**

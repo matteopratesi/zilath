@@ -305,17 +305,16 @@ class OAuthStatusListCheckerTest {
     }
 
     @Test
-    fun `an expired token is unknown, and one still valid is believed`() {
-        assertThat(statusOf(token(expiresAt = now.minusSeconds(1)))).isEqualTo(CredentialStatus.UNKNOWN)
+    fun `a token expired beyond the clock tolerance is unknown, and one still valid is believed`() {
+        assertThat(statusOf(token(expiresAt = now.minusSeconds(61)))).isEqualTo(CredentialStatus.UNKNOWN)
         assertThat(statusOf(token(expiresAt = now.plusSeconds(60)))).isEqualTo(CredentialStatus.VALID)
     }
 
     @Test
-    fun `the expiry instant itself is already expired`() {
-        // RFC 7519 4.1.4 wants the current time strictly before exp, and this is the same
-        // boundary the credential's own expiry uses. Pinned because an off-by-one here is
-        // invisible until a clock lands exactly on it.
-        assertThat(statusOf(token(expiresAt = now))).isEqualTo(CredentialStatus.UNKNOWN)
+    fun `a verifier clock a little ahead still believes a token about to expire`() {
+        // The same minute iat and the credential's own dates get; the boundary itself is expired.
+        assertThat(statusOf(token(expiresAt = now.minusSeconds(59)))).isEqualTo(CredentialStatus.VALID)
+        assertThat(statusOf(token(expiresAt = now.minusSeconds(60)))).isEqualTo(CredentialStatus.UNKNOWN)
     }
 
     @Test

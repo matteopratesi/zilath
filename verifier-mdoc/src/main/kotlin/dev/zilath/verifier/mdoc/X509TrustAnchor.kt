@@ -27,17 +27,26 @@ import java.security.cert.X509Certificate
  * contains this certificate, or leads to it by RFC 5280 path validation.
  *
  * The library ships no anchors: the list is the integrator's decision. A CA certificate on it
- * trusts everyone that CA certifies, now and later, to issue the document types of the anchor:
- * nothing here tells a document signer from a web server, so a signature by the certificate of a
- * web site would do. Put a CA on the list only when all it certifies is document signers. For an
- * issuer whose certificate comes from a public CA, the anchor is the certificate of the signer.
+ * trusts everyone that CA certifies, now and later, to issue the document types of the anchor.
+ * The extended key usage of a certificate is not looked at, so nothing here tells a document
+ * signer from a web server: a signature by the certificate of a web site would do, even one whose
+ * critical extended key usage names that purpose alone. Where an issuer's CA marks its document
+ * signers (ISO/IEC 18013-5: `1.0.18013.5.1.2`), a `TrustEvaluator` of your own can require it.
+ * Put a CA on the list only when all it certifies is document signers. For an issuer whose
+ * certificate comes from a public CA, the anchor is the certificate of the signer.
+ *
+ * An entry only adds trust, it never takes any away: an issuer is trusted for the document types
+ * of every entry that vouches for it, together. An entry for a signer whose CA is listed too does
+ * not limit it, neither with fewer types nor with an empty set, and the one way to exclude a
+ * signer that a listed CA certifies is to remove the CA.
  */
 data class X509TrustAnchor(
     val certificate: X509Certificate,
     /**
-     * The document types this anchor may vouch for, as the `credentialTypes` of the trust
-     * decision; null when it is one known issuer, pinned, and no type is restricted. An empty
-     * set authorises nothing.
+     * The document types this anchor adds to the `credentialTypes` of the trust decision for the
+     * issuers it vouches for; null when no type is restricted, as for one known issuer, pinned,
+     * and then no other entry restricts them either. An empty set adds none: an issuer that only
+     * such entries vouch for is authorised for nothing.
      */
     val docTypes: Set<String>? = null,
 ) {

@@ -1,7 +1,7 @@
 
- RUN  v3.2.7 /Users/matteo.pratesi/.npm/_npx/dedfc61e0dfca809/node_modules/@pagopa/it-wallet-conformance-tool
+ RUN  v3.2.7 ~/.npm/_npx/dedfc61e0dfca809/node_modules/@pagopa/it-wallet-conformance-tool
 
-[info] [globalSetup] Trust anchor server running at https://127.0.0.1:3001 (cert: /Users/matteo.pratesi/.npm/_npx/dedfc61e0dfca809/node_modules/@pagopa/it-wallet-conformance-tool/data/backup/server.cert.pem)
+[info] [globalSetup] Trust anchor server running at https://127.0.0.1:3001 (cert: ~/.npm/_npx/dedfc61e0dfca809/node_modules/@pagopa/it-wallet-conformance-tool/data/backup/server.cert.pem)
 [info] [globalSetup] Wallet provider server running at https://127.0.0.1:3002
 [info] [globalSetup] Credential Issuer server running at https://127.0.0.1:3003
 [info] [test-metadata] steps_mapping: no entry for 'AuthorizationRequestValidation', using built-in default steps
