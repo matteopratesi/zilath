@@ -121,9 +121,14 @@ internal fun holderKeyBindingVerifier(): KeyBindingVerifier.MustBePresentAndVali
         }
     }
 
+/**
+ * The `cnf.jwk` key, or null when there is none to use. It is the holder's public key (RFC
+ * 7800 §3.2): one published with its private part binds nothing, since whoever saw the
+ * credential can sign with it.
+ */
 private fun holderKeyOf(issuerClaims: JsonObject): JWK? {
     val jwkJson = issuerClaims["cnf"]?.jsonObject?.get("jwk") ?: return null
-    return runCatching { JWK.parse(jwkJson.toString()) }.getOrNull()
+    return runCatching { JWK.parse(jwkJson.toString()) }.getOrNull()?.takeUnless { it.isPrivate }
 }
 
 /**

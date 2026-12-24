@@ -66,8 +66,9 @@ fun interface StatusListFetcher {
  *   failure: neither the draft (§5.1) nor IT-Wallet 1.4.6 (§11.4.4.1.1) requires it, and
  *   both examples omit it. The signature above already binds the token to that issuer;
  * - `sub` equals the `uri` the credential pointed at;
- * - `exp`, when present, is a plausible date strictly in the future — read as a number, not
- *   through Nimbus's `Date`, whose conversion wraps around;
+ * - `exp`, when present, is a plausible date less than a minute past — the tolerance for a
+ *   clock of ours running ahead — read as a number, not through Nimbus's `Date`, whose
+ *   conversion wraps around;
  * - `iat` is present, a plausible date, at most a minute ahead of our clock and not older
  *   than `maxAge`.
  *
@@ -93,6 +94,7 @@ fun interface StatusListFetcher {
  * refuses more than [HttpDocumentFetcher.DEFAULT_MAX_RESPONSE_BYTES] unless it is built with
  * a larger `maxResponseBytes`.
  *
+ * @param maxAge how old, by its `iat`, a token may be; positive, and at most 3650 days.
  * @param maxInflatedBytes the largest decompressed list this checker will hold in memory;
  *   see [DEFAULT_MAX_INFLATED_BYTES] for what it means in entries.
  */
@@ -104,6 +106,8 @@ class OAuthStatusListChecker(
     private val maxInflatedBytes: Int = DEFAULT_MAX_INFLATED_BYTES,
 ) : StatusChecker {
     init {
+        require(maxAge > Duration.ZERO) { "maxAge must be positive" }
+        require(maxAge <= MAX_MAX_AGE) { "maxAge must be at most ${MAX_MAX_AGE.toDays()} days" }
         require(maxInflatedBytes > 0) { "maxInflatedBytes must be positive" }
     }
 
@@ -185,11 +189,10 @@ class OAuthStatusListChecker(
         when (val exp = numericDateClaim(payload, "exp")) {
             NumericDateClaim.Absent -> Unit
             NumericDateClaim.Invalid -> throw IllegalArgumentException("status list exp is not a plausible date")
-            // Strictly before, per RFC 7519 §4.1.4, and deliberately WITHOUT the minute of
-            // tolerance the credential's own exp gets in SdJwtVcCredentialVerifier: a stale
-            // status list is refetched, a stale credential is turned away — the asymmetry is
-            // the point. (The third review found this comment still claiming parity.)
-            is NumericDateClaim.At -> require(now.isBefore(exp.instant)) { "status list token is expired" }
+            // With the leeway RFC 7519 §4.1.4 allows: nothing fetches a newer token within a
+            // check, so a clock a little ahead would refuse every holder as each token ends.
+            is NumericDateClaim.At ->
+                require(now.isBefore(exp.instant.plus(CLOCK_SKEW))) { "status list token is expired" }
         }
         // exp is only RECOMMENDED by the draft (§5.1), so a compliant token may carry none
         // and would then never go stale: an attacker who captured a genuine "nobody is
@@ -259,7 +262,10 @@ class OAuthStatusListChecker(
          */
         val DEFAULT_MAX_AGE: Duration = Duration.ofDays(1)
 
-        /** Tolerance for a status issuer's clock running slightly ahead of ours. */
+        /** A ceiling no status list needs: an absurd setting fails when the checker is built. */
+        private val MAX_MAX_AGE: Duration = Duration.ofDays(3650)
+
+        /** Tolerance for the status issuer's clock and ours differing slightly, on `iat` and `exp`. */
         private val CLOCK_SKEW: Duration = Duration.ofMinutes(1)
 
         /**

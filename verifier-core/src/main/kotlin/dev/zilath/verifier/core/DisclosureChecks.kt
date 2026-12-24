@@ -18,13 +18,15 @@ package dev.zilath.verifier.core
 
 import com.nimbusds.jwt.SignedJWT
 import eu.europa.ec.eudi.sdjwt.Disclosure
-import eu.europa.ec.eudi.sdjwt.NimbusSdJwtOps
 import eu.europa.ec.eudi.sdjwt.SdJwt
+import eu.europa.ec.eudi.sdjwt.SdJwtPresentationOps
 import eu.europa.ec.eudi.sdjwt.vc.ClaimPathElement
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import kotlin.io.encoding.Base64
 
 /*
@@ -74,6 +76,14 @@ internal fun checkDisclosureNames(disclosures: List<Disclosure>) {
     }
 }
 
+/** Whether an object anywhere in [element] has a member named as only the SD-JWT machinery may be. */
+internal fun holdsReservedName(element: JsonElement): Boolean =
+    when (element) {
+        is JsonObject -> element.any { (name, child) -> name in RESERVED_CLAIM_NAMES || holdsReservedName(child) }
+        is JsonArray -> element.any(::holdsReservedName)
+        is JsonPrimitive -> false
+    }
+
 /**
  * Resolves the disclosures of [sdJwt], whose signed form is [signed], and records which
  * paths they revealed. The caller has bounded the depth ([checkRecreatedDepth]): the library
@@ -92,7 +102,7 @@ internal fun recreateClaimsOf(
 ): RecreatedClaims {
     val (claims, disclosuresPerPath) =
         try {
-            with(NimbusSdJwtOps) { sdJwt.recreateClaimsAndDisclosuresPerClaim() }
+            with(SIGNED_TEXT_OPS) { sdJwt.recreateClaimsAndDisclosuresPerClaim() }
         } catch (ignored: Exception) {
             reject(RejectionReason.DISCLOSURE_TAMPERED, "disclosures cannot be applied to the credential")
         }
@@ -104,6 +114,16 @@ internal fun recreateClaimsOf(
             .toSet()
     return RecreatedClaims(claims, disclosed, signed.withheldContainers())
 }
+
+/**
+ * The EUDI library's own recreation, reading the payload as the text the issuer signed.
+ * Its Nimbus flavour reads Nimbus's claims set, which holds a number beyond 64 bits or about
+ * 17 digits as a `Double`: the application would get another number than the one signed.
+ */
+private val SIGNED_TEXT_OPS =
+    SdJwtPresentationOps<SignedJWT> { jwt ->
+        Json.parseToJsonElement(jwt.parsedParts[1].decodeToString()).jsonObject
+    }
 
 /**
  * Refuses, before anything is recreated, a credential that would nest more than
@@ -164,7 +184,7 @@ private fun segmentOf(element: ClaimPathElement): ClaimPathSegment =
 /** The deepest a recreated credential may nest, the payload itself counting as 1. */
 internal const val MAX_RECREATED_DEPTH = 32
 
-private val RESERVED_CLAIM_NAMES = setOf("_sd", "...")
+internal val RESERVED_CLAIM_NAMES = setOf("_sd", "...")
 
 private val PLAINTEXT_ONLY_CLAIMS = setOf("iss", "nbf", "exp", "cnf", "vct", "vct#integrity", "status", "_sd_alg")
 

@@ -99,6 +99,7 @@ object TestVectors {
      * @param kbIssuedAtEpochSecond the key binding `iat` verbatim, instead of [kbIssuedAt].
      * @param kbSdHashAlg the algorithm the key binding `sd_hash` is computed with, when it
      *   must differ from [sdAlg].
+     * @param kbClaims claims added to the key binding JWT, written as given.
      */
     @Suppress("LongParameterList") // test-vector factory: every parameter is an independent, defaulted axis
     fun vector(
@@ -125,6 +126,7 @@ object TestVectors {
         kbAudiences: List<String>? = null,
         kbIssuedAtEpochSecond: Long? = null,
         kbSdHashAlg: String? = null,
+        kbClaims: Map<String, Any?> = emptyMap(),
     ): String {
         val holder = holderSigningKey ?: holderKey
         val envelope =
@@ -152,6 +154,7 @@ object TestVectors {
                 typ = kbTyp,
                 sdHashAlg = kbSdHashAlg ?: sdAlg,
                 algorithm = holderAlgorithm,
+                extraClaims = kbClaims,
             )
         return present(issuance, envelope, binding, { true }) {
             if (statusNotAnObject) claim("status", "not-an-object")
@@ -285,6 +288,7 @@ object TestVectors {
         val typ: String? = KB_TYP,
         val sdHashAlg: String = SHA_256,
         val algorithm: JWSAlgorithm? = null,
+        val extraClaims: Map<String, Any?> = emptyMap(),
     )
 
     private fun present(
@@ -343,7 +347,7 @@ object TestVectors {
                 "iat" to binding.issuedAt,
                 "sd_hash" to hashOf(presented, binding.sdHashAlg),
             )
-        return signed(header, claims, binding.holder)
+        return signed(header, claims + binding.extraClaims, binding.holder)
     }
 
     private fun signed(
