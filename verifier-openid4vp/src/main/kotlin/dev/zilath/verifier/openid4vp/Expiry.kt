@@ -51,11 +51,11 @@ internal fun tombstoneOf(outcome: FlowOutcome?): FlowOutcome? =
 /**
  * Whether [this] has expired at [now], or a store has already redacted it as expired: an
  * open transaction holds its own response key until a response consumes it, so an open one
- * without it and without an outcome was redacted — by a store whose clock read a later instant
- * than [now] did, the in-memory store's sweep among them. One that has an outcome was answered,
- * whatever state the store reads back. Taken for unexpired, it had a request object built
+ * without it was redacted — by a store whose clock read a later instant than [now] did, the
+ * in-memory store's sweep among them. Taken for unexpired, it had a request object built
  * without its key — the static key in its place, or a failure when there is none — and a
- * response consumed it as if it were open.
+ * response consumed it as if it were open. One that has an outcome is not open, whatever state
+ * the store reads back: it was answered.
  *
  * That holds only where transactions are [keyed]. One that never had a key gives no such sign,
  * and needs none: redaction takes nothing from it while it is open.

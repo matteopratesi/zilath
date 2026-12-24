@@ -23,7 +23,6 @@ import dev.zilath.verifier.core.mediaTypeMatches
 import dev.zilath.verifier.core.numericDateClaim
 import java.time.Duration
 import java.time.Instant
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Supplies the RP's current trust chain for the request object's `trust_chain` header —
@@ -45,25 +44,29 @@ fun interface TrustChainSource {
  * stood, so after a day every request object told the wallet to trust a chain that OpenID
  * Federation says not to use ("verify that exp has a value that is in the future"). Now a
  * chain whose earliest `exp` is less than [EXPIRY_MARGIN] away is left out — the wallet
- * then resolves the RP online — and the omission is logged once per chain.
+ * then resolves the RP online — and the omission is logged as [RepeatedWarnings] says.
  */
 internal fun trustChainHeaderFor(
     federation: RpFederationConfig,
     now: Instant,
 ): List<String>? {
+    val entityId = federation.entityId
     val chain =
         federation.trustChainSource?.let { source ->
             runCatching { source.currentTrustChain() }
-                .onFailure { warnOnce(emptyList(), "the trust chain source failed (${it.javaClass.name})") }
+                .onFailure { chainWarnings.warn(entityId, "the trust chain source failed (${it.javaClass.name})") }
                 .getOrNull()
         } ?: federation.trustChain
     if (chain.isEmpty()) return null
-    val expiresAt = runCatching { trustChainExpiryOf(chain, federation.entityId) }.getOrNull()
-    return when {
-        expiresAt == null -> null.also { warnOnce(chain, "the trust chain is not a valid chain for this RP") }
-        !now.plus(EXPIRY_MARGIN).isBefore(expiresAt) -> null.also { warnOnce(chain, "the trust chain has expired") }
-        else -> chain
-    }
+    val expiresAt = runCatching { trustChainExpiryOf(chain, entityId) }.getOrNull()
+    val problem =
+        when {
+            expiresAt == null -> "the trust chain is not a valid chain for this RP"
+            !now.plus(EXPIRY_MARGIN).isBefore(expiresAt) -> "the trust chain has expired"
+            else -> null
+        }
+    if (problem == null) chainWarnings.forget(entityId) else chainWarnings.warn(entityId, problem)
+    return chain.takeIf { problem == null }
 }
 
 /**
@@ -121,14 +124,5 @@ private val EXPIRY_MARGIN: Duration = Duration.ofMinutes(1)
 
 private val logger = System.getLogger(TrustChainSource::class.java.name)
 
-/** The chain last warned about, so an unusable chain is logged once, not per request object. */
-private val lastWarned = AtomicReference<List<String>?>()
-
-private fun warnOnce(
-    chain: List<String>,
-    message: String,
-) {
-    if (lastWarned.getAndSet(chain) != chain) {
-        logger.log(System.Logger.Level.WARNING, "$message: request objects are sent without trust_chain")
-    }
-}
+/** So that an unusable chain is logged once, not per request object. */
+private val chainWarnings = RepeatedWarnings(logger, "request objects are sent without trust_chain")

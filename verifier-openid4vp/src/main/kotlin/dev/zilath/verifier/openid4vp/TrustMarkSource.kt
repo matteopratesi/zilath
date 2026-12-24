@@ -21,7 +21,6 @@ import dev.zilath.verifier.core.InternalZilathApi
 import dev.zilath.verifier.core.mediaTypeMatches
 import java.time.Duration
 import java.time.Instant
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * A trust mark issued to the relying party (OpenID Federation 1.0 §7), as its issuer returned
@@ -75,7 +74,12 @@ internal fun trustMarksToPublish(
             if (problem != null) problems.add("the trust mark of type ${mark.type} $problem")
             problem == null
         }
-    warnOnce(federation.entityId, problems)
+    if (problems.isEmpty()) {
+        markWarnings.forget(federation.entityId)
+    } else {
+        // Sorted, so that a source listing the same marks in another order says nothing new.
+        markWarnings.warn(federation.entityId, problems.sorted().joinToString("; "))
+    }
     return published
 }
 
@@ -141,25 +145,5 @@ private const val TRUST_MARK_TYP = "trust-mark+jwt"
 
 private val logger = System.getLogger(TrustMarkSource::class.java.name)
 
-/** The message last logged for each entity id, so it is logged once, not per entity configuration. */
-private val lastWarned = ConcurrentHashMap<String, String>()
-
-/** One entry per relying party is expected; a process with more than this starts the memory again. */
-private const val MAX_REMEMBERED_ENTITIES = 1000
-
-private fun warnOnce(
-    entityId: String,
-    problems: List<String>,
-) {
-    if (problems.isEmpty()) {
-        // Forgotten, so that the same fault is logged again if it returns.
-        lastWarned.remove(entityId)
-        return
-    }
-    // Sorted, so that a source listing the same marks in another order says nothing new.
-    val message = problems.sorted().joinToString("; ")
-    if (lastWarned.size >= MAX_REMEMBERED_ENTITIES && !lastWarned.containsKey(entityId)) lastWarned.clear()
-    if (lastWarned.put(entityId, message) != message) {
-        logger.log(System.Logger.Level.WARNING, "$message: left out of the entity configuration")
-    }
-}
+/** So that unusable marks are logged once, not per entity configuration. */
+private val markWarnings = RepeatedWarnings(logger, "left out of the entity configuration")

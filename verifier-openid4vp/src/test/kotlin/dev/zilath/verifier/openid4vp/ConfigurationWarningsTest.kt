@@ -157,13 +157,36 @@ class ConfigurationWarningsTest {
         assertThat(publishedMarks(federation(source = { listOf(fractional) }))).hasSize(1)
     }
 
-    private fun chain(expiresAt: Any): List<String> =
+    private fun chain(
+        expiresAt: Any,
+        entityId: String = "https://rp.example",
+    ): List<String> =
         listOf(
             signed(
                 RpEntityConfiguration.ENTITY_STATEMENT_TYP,
-                mapOf("iss" to "https://rp.example", "sub" to "https://rp.example", "exp" to expiresAt),
+                mapOf("iss" to entityId, "sub" to entityId, "exp" to expiresAt),
             ),
         )
+
+    @Test
+    fun `an unusable trust chain is reported once for each relying party, and again when it comes back`() {
+        // Entity ids of their own: what was last logged is remembered for the whole process.
+        val broken = federation("https://chain-down.example", chainSource = { error("down") })
+        var current = emptyList<String>()
+        val recovering = federation("https://chain-recovers.example", chainSource = { current })
+        val expired = chain(now.epochSecond - 1, recovering.entityId)
+        val good = chain(now.plus(Duration.ofDays(1)).epochSecond, recovering.entityId)
+        val warnings =
+            warningsDuring {
+                for (chain in listOf(expired, expired, good, expired)) {
+                    current = chain
+                    assertThat(trustChainHeaderFor(recovering, now)).isEqualTo(chain.takeIf { it == good })
+                    assertThat(trustChainHeaderFor(broken, now)).isNull()
+                }
+            }
+        assertThat(warnings.filter { "has expired" in it }).hasSize(2)
+        assertThat(warnings.filter { "source failed" in it }).hasSize(1)
+    }
 
     private fun trustChainHeader(chain: List<String>): Any? {
         val flow =
