@@ -157,9 +157,9 @@ With `offlineFallback`, off by default:
   issuer changed superior is accepted.
 - **A trust evaluation starts no fetch after `maxEvaluationTime`** and makes 12 at most, or as many
   as one walk of `maxChainLength` takes when that is more. It had no limit of its own. The default
-  leaves room for three documents that each keep the library's fetcher waiting to the end, on one
-  host or on several; an issuer behind more of them, the other superiors it lists included, is
-  refused, where it was trusted later.
+  leaves room for three documents that each keep the library's fetcher waiting to the end of its
+  default 10 seconds, on one host or on several, when the others arrive quickly; an issuer behind
+  more of them, the other superiors it lists included, is refused, where it was trusted later.
 - **The anchor configuration that may close a `trust_chain` is held to its shape only**: nothing in
   it is used, and checking its signature refused chains made before the anchor changed its key.
 - **The entity configuration publishes `authorization_signed_response_alg`** (`ES256`), and
