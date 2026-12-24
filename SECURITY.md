@@ -12,9 +12,7 @@ Use GitHub's private vulnerability reporting: the **Security** tab of this repos
 *Report a vulnerability*. It is private to the maintainer, and it gives you a place to
 attach details without publishing them.
 
-If that form is not available to you for any reason, write to the maintainer at the email
-address on the commits in this repository (`git log -1 --format=%ae`). It is already public
-by virtue of being in the git history, so using it exposes nothing further.
+If that form is not available to you for any reason, write to **admin@zilath.dev**.
 
 Please include, as far as you can:
 
