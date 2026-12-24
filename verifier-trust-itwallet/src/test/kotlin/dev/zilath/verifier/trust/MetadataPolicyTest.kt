@@ -512,4 +512,56 @@ class MetadataPolicyTest {
             )
         assertThat(issuerSection(resolved)["a"]).isEqualTo("forced")
     }
+
+    @Test
+    fun `value and default of scope are compared with one_of as the string they resolve to`() {
+        val oneOf = listOf("openid", "openid profile")
+        for (operator in listOf("value", "default")) {
+            val listed = policy("scope" to mapOf(operator to "openid profile", "one_of" to oneOf))
+            assertThat(issuerSection(MetadataPolicy.resolve(metadata(), listOf(listed)))["scope"])
+                .describedAs(operator)
+                .isEqualTo("openid profile")
+            val unlisted = policy("scope" to mapOf(operator to "openid email", "one_of" to oneOf))
+            assertThatExceptionOfType(TrustFailure::class.java)
+                .describedAs(operator)
+                .isThrownBy { MetadataPolicy.resolve(metadata(), listOf(unlisted)) }
+                .withMessageContaining("one_of")
+        }
+        // The two from two superiors.
+        val superiors =
+            listOf(policy("scope" to mapOf("one_of" to oneOf)), policy("scope" to mapOf("value" to "openid")))
+        assertThat(issuerSection(MetadataPolicy.resolve(metadata(), superiors))["scope"]).isEqualTo("openid")
+    }
+
+    @Test
+    fun `a failure names the entity type and parameter of the policy, never a value`() {
+        val cases =
+            listOf(
+                metadata() to mapOf<String, Any?>("essential" to true),
+                metadata("p" to "secret-value") to mapOf("one_of" to listOf("other-value")),
+                metadata("p" to listOf("secret-value")) to mapOf("superset_of" to listOf("other-value")),
+                metadata("p" to "secret-value") to mapOf("subset_of" to listOf("other-value"), "add" to listOf("x")),
+            )
+        for ((published, operators) in cases) {
+            assertThatExceptionOfType(TrustFailure::class.java)
+                .isThrownBy { MetadataPolicy.resolve(published, listOf(policy("p" to operators))) }
+                .withMessageContaining("openid_credential_issuer")
+                .withMessageContaining(" p)")
+                .satisfies({ assertThat(it.message).doesNotContain("secret-value", "other-value") })
+        }
+    }
+
+    @Test
+    fun `the names a failure carries are printable and cut short`() {
+        val hostile = "a\r\nb" + "c".repeat(500)
+        assertThatExceptionOfType(TrustFailure::class.java)
+            .isThrownBy {
+                MetadataPolicy.resolve(
+                    mapOf(hostile to emptyMap<String, Any>()),
+                    listOf(mapOf(hostile to mapOf(hostile to mapOf("essential" to true)))),
+                )
+            }.satisfies({
+                assertThat(it.message).contains("a??bccc").doesNotContain("\r", "\n").hasSizeLessThan(200)
+            })
+    }
 }

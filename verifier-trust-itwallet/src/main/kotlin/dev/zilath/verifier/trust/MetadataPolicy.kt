@@ -16,6 +16,9 @@
  */
 package dev.zilath.verifier.trust
 
+import dev.zilath.verifier.core.InternalZilathApi
+import dev.zilath.verifier.core.boundedPrintable
+
 /*
  * OpenID Federation 1.0 §6.1 metadata policies with the standard operators `value`, `add`,
  * `default`, `one_of`, `subset_of`, `superset_of`, `essential`; any other operator is
@@ -52,7 +55,7 @@ internal object MetadataPolicy {
         resolved.values.forEach(::requireWellFormedSection)
         return merged.entries.fold(resolved) { current, (type, typePolicy) ->
             val section = current[type] as? Map<*, *> ?: return@fold current
-            current + (type to applyTypePolicy(section, typePolicy))
+            current + (type to applyTypePolicy(type, section, typePolicy))
         }
     }
 
@@ -79,21 +82,32 @@ internal object MetadataPolicy {
             if (parameters !is Map<*, *>) trustFail("a metadata_policy entry is not a JSON object")
             val typeResult = result[type.toString()].orEmpty().toMutableMap()
             for ((parameter, operators) in parameters) {
-                if (operators !is Map<*, *>) trustFail("a metadata_policy parameter's operators are not a JSON object")
-                val cleaned =
-                    withScopeOperandsAsArrays(
-                        parameter.toString(),
-                        understoodOperators(operators.entries.associate { (op, v) -> op.toString() to v }),
-                    )
-                validateOperators(cleaned)
-                val merged = typeResult[parameter.toString()]?.let { mergeOperators(it, cleaned) } ?: cleaned
-                // Cross-operator restrictions must hold for the COMBINED policy too.
-                validateOperators(merged)
-                typeResult[parameter.toString()] = merged
+                val name = parameter.toString()
+                typeResult[name] =
+                    namingFailures(type.toString(), name) { mergeParameter(name, typeResult[name], operators) }
             }
             result[type.toString()] = typeResult
         }
         return result
+    }
+
+    /** One superior's [operators] for [parameter] merged into those [accumulated] from above. */
+    private fun mergeParameter(
+        parameter: String,
+        accumulated: Map<String, Any?>?,
+        operators: Any?,
+    ): Map<String, Any?> {
+        if (operators !is Map<*, *>) trustFail("a metadata_policy parameter's operators are not a JSON object")
+        val cleaned =
+            withScopeOperandsAsArrays(
+                parameter,
+                understoodOperators(operators.entries.associate { (op, v) -> op.toString() to v }),
+            )
+        validateOperators(parameter, cleaned)
+        val merged = accumulated?.let { mergeOperators(it, cleaned) } ?: cleaned
+        // Cross-operator restrictions must hold for the COMBINED policy too.
+        validateOperators(parameter, merged)
+        return merged
     }
 
     private fun mergeOperators(
@@ -140,12 +154,13 @@ internal object MetadataPolicy {
 
     /** Applies the merged policy of one metadata type to its section (OID-FED §6.1.4.2). */
     private fun applyTypePolicy(
+        type: String,
         section: Map<*, *>?,
         typePolicy: Map<String, Map<String, Any?>>,
     ): Map<String, Any?> {
         var result: Map<String, Any?> = section.orEmpty().entries.associate { (k, v) -> k.toString() to v }
         for ((parameter, operators) in typePolicy) {
-            result = applyParameterPolicy(parameter, operators, result)
+            result = namingFailures(type, parameter) { applyParameterPolicy(parameter, operators, result) }
         }
         return result
     }
@@ -171,7 +186,9 @@ internal object MetadataPolicy {
         // filter, then the superset_of check runs on the FILTERED value.
         operators["one_of"]?.let { allowed ->
             result[parameter]?.let { current ->
-                if (current !in asList(allowed)) trustFail("a metadata parameter violates one_of")
+                if (asScopeString(parameter, current) !in asList(allowed)) {
+                    trustFail("a metadata parameter violates one_of")
+                }
             }
         }
         operators["subset_of"]?.let { allowed ->
@@ -238,3 +255,22 @@ internal object MetadataPolicy {
         return result
     }
 }
+
+/**
+ * Runs [block] and adds to its failure the entity [type] and [parameter] it was about, both
+ * names from the policy — signed by superiors already verified — and never from the leaf.
+ */
+@OptIn(InternalZilathApi::class)
+private fun <T> namingFailures(
+    type: String,
+    parameter: String,
+    block: () -> T,
+): T =
+    runCatching(block).getOrElse { failure ->
+        if (failure !is TrustFailure) throw failure
+        val names = listOf(type, parameter).map { boundedPrintable(it.take(MAX_NAME_LENGTH)) }
+        trustFail("${failure.message} (${names[0]} ${names[1]})")
+    }
+
+/** Longer than any name IT-Wallet uses, and short enough for the reason to be read whole. */
+private const val MAX_NAME_LENGTH = 48
