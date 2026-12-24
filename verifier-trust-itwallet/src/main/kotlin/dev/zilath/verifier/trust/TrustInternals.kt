@@ -219,6 +219,7 @@ internal fun parseStatement(serialized: String): EntityStatement {
         trustFail("an entity statement lists critical claims this library does not understand")
     }
     val statement = EntityStatement(serialized, jwt)
+    // Only after jwtClaimsSet: the scan needs text Nimbus has parsed.
     if (statement.issuer != statement.subject) requireNoRepeatedNames(jwt.payload.toString())
     return statement
 }
