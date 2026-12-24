@@ -35,7 +35,8 @@ done
 [ -f "$BUNDLE" ] || { echo "no bundle at $BUNDLE — run ./gradlew centralBundle first" >&2; exit 2; }
 
 FILES=$(unzip -Z1 "$BUNDLE")
-DEPLOYABLE=$(printf '%s\n' "$FILES" | grep -v '/$' | grep -vE '\.(asc|md5|sha1|sha256|sha512)$' || true)
+SIDE_FILES='\.(asc|md5|sha1|sha256|sha512)$'
+DEPLOYABLE=$(printf '%s\n' "$FILES" | grep -v '/$' | grep -vE "$SIDE_FILES" || true)
 problems=0
 
 note() { printf '  %s\n' "$1"; problems=$((problems + 1)); }
@@ -50,6 +51,10 @@ signed_by_release_key() {
     printf '%s\n' "$status" | grep -q '^\[GNUPG:\] GOODSIG ' || return 1
     printf '%s\n' "$status" | grep -q "^\[GNUPG:\] VALIDSIG .* $RELEASE_KEY\$"
 }
+
+# The first groupId, artifactId and version of a POM are the module's own: Gradle writes them
+# before the dependencies, and no <parent>.
+pom_value() { sed -n "s#^ *<$1>\([^<]*\)</$1> *\$#\1#p" "$2" | sed -n 1p; }
 
 echo "Bundle: $BUNDLE"
 echo "Expected version: $VERSION"
@@ -72,19 +77,26 @@ while IFS= read -r f; do
 done <<EOF
 $DEPLOYABLE
 EOF
+while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    printf '%s\n' "$DEPLOYABLE" | grep -qxF "${f%.*}" || note "beside no artifact: $f"
+done <<EOF
+$(printf '%s\n' "$FILES" | grep -E "$SIDE_FILES" || true)
+EOF
 
-# 2. A signature by the release key and both checksums for every deployable file, verified and
+# 2. A signature by the release key and the checksums of every deployable file, verified and
 #    not only present. Derived from the bundle: a new artifact type has to be added to check 1,
-#    and is then covered here.
-echo "2. .asc by the release key, .md5 and .sha1 of every artifact"
+#    and is then covered here. Maven Central requires .md5 and .sha1; the other two are checked
+#    when they are there.
+echo "2. .asc by the release key and checksums of every artifact"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 unzip -q "$BUNDLE" -d "$WORK"
 while IFS= read -r f; do
     [ -n "$f" ] || continue
-    for algorithm in md5 sha1; do
+    for algorithm in md5 sha1 sha256 sha512; do
         if [ ! -f "$WORK/$f.$algorithm" ]; then
-            note "missing: $f.$algorithm"
+            case "$algorithm" in md5 | sha1) note "missing: $f.$algorithm" ;; esac
         elif [ "$(tr -d '[:space:]' < "$WORK/$f.$algorithm")" != "$(digest_of "$algorithm" "$WORK/$f")" ]; then
             note "wrong checksum: $f.$algorithm"
         fi
@@ -108,8 +120,10 @@ $(printf '%s\n' "$FILES" | grep -E 'demo-checkout|test-fixtures' || true)
 EOF
 
 # 4. Exactly the modules meant for release, each with its five files: none missing, none extra.
-#    A module that is in the build but not in EXPECTED_MODULES stops the upload here instead of becoming part of an
-#    immutable version nobody decided to ship.
+#    A module that is in the build but not in EXPECTED_MODULES stops the upload here instead of
+#    becoming part of an immutable version nobody decided to ship. The files are the module's
+#    own: another module's, put in their place with its signature and checksums, passes every
+#    check above. Nothing in the bundle describes the javadoc jar, which is not compared.
 echo "4. exactly the released modules: $EXPECTED_MODULES"
 PRESENT=$(printf '%s\n' "$DEPLOYABLE" | sed -n 's#^dev/zilath/\([^/]*\)/.*#\1#p' | sort -u)
 for m in $EXPECTED_MODULES; do
@@ -121,6 +135,24 @@ for m in $EXPECTED_MODULES; do
         f="dev/zilath/$m/$VERSION/$m-$VERSION$suffix"
         printf '%s\n' "$DEPLOYABLE" | grep -qxF "$f" || note "missing: $f"
     done
+    base="$WORK/dev/zilath/$m/$VERSION/$m-$VERSION"
+    if [ -f "$base.pom" ]; then
+        of="$(pom_value groupId "$base.pom"):$(pom_value artifactId "$base.pom"):$(pom_value version "$base.pom")"
+        [ "$of" = "dev.zilath:$m:$VERSION" ] || note "$m-$VERSION.pom is the POM of $of"
+    fi
+    if [ -f "$base.module" ]; then
+        component="\"component\":{\"group\":\"dev.zilath\",\"module\":\"$m\",\"version\":\"$VERSION\","
+        metadata=$(tr -d '[:space:]' < "$base.module")
+        case "$metadata" in *"$component"*) ;; *) note "$m-$VERSION.module describes another module" ;; esac
+        for suffix in .jar -sources.jar; do
+            [ -f "$base$suffix" ] || continue
+            sha256=$(digest_of sha256 "$base$suffix")
+            case "$metadata" in
+                *"\"sha256\":\"$sha256\""*) ;;
+                *) note "$m-$VERSION$suffix is not the file $m-$VERSION.module describes" ;;
+            esac
+        done
+    fi
 done
 while IFS= read -r m; do
     [ -n "$m" ] || continue

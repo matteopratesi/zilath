@@ -19,6 +19,8 @@ ALLOWED = [%r{\A\./}, %r{\A\$/[^@\s]+\z}, /\A[^@\s]+@[0-9a-f]{40}\z/].freeze
 def uses_of(node, found)
   if node.is_a?(Psych::Nodes::Mapping)
     node.children.each_slice(2) do |key, value|
+      # An alias may stand for `uses`; no workflow needs one as a key, so none gets through.
+      found << "a key that is not text" unless key.is_a?(Psych::Nodes::Scalar)
       next unless key.is_a?(Psych::Nodes::Scalar) && key.value == "uses"
 
       # Anything but a plain value (an alias, a list) cannot be read as a reference: refused.

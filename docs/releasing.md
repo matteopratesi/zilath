@@ -274,9 +274,10 @@ available everywhere and `GPG_TTY` is what this file assumes.
    - every artifact belongs to the version being released — asserted positively against the
      expected version, not by excluding one old version somebody remembered — and is one of the
      five files a module publishes;
-   - every artifact has its `.asc`, `.md5` and `.sha1`, the two checksums are the artifact's,
-     and the signature is valid and made by the release key, not expired. It needs `gpg`, with
-     the public half of that key in your keyring;
+   - every artifact has its `.asc`, `.md5` and `.sha1`, the checksums are the artifact's
+     (`.sha256` and `.sha512` too, when they are there), and the signature is valid and made by
+     the release key, not expired. It needs `gpg`, with the public half of that key in your
+     keyring;
    - nothing from `demo-checkout` or the test fixtures got in;
    - the bundle holds exactly the modules marked "yes" under "What gets published", no more
      and no fewer, each with its five files. The script carries the same list (`EXPECTED_MODULES`), and the two change
