@@ -18,6 +18,7 @@ package dev.zilath.verifier.mdoc
 
 import com.nimbusds.jose.jwk.Curve
 import com.nimbusds.jose.jwk.ECKey
+import dev.zilath.verifier.core.CredentialFormat
 import dev.zilath.verifier.core.IssuerTrustInput
 import dev.zilath.verifier.core.TrustDecision
 import dev.zilath.verifier.mdoc.MdocFixtures.resource
@@ -27,7 +28,9 @@ import org.junit.jupiter.api.Test
 import java.security.interfaces.ECPublicKey
 import java.time.Clock
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
+import java.util.Base64
 
 /**
  * [X509TrustEvaluator] and [X509TrustAnchor]: the trust rule of the AltID guide, Appendix G,
@@ -50,7 +53,9 @@ class X509TrustEvaluatorTest {
         Clock.fixed(at, ZoneOffset.UTC),
     )
 
-    private fun input(vararg chain: TestCertificate) = IssuerTrustInput(null, null, chain.map { it.encoded })
+    private fun input(chain: List<String>) = IssuerTrustInput(null, null, chain, format = CredentialFormat.MDOC)
+
+    private fun input(vararg chain: TestCertificate) = input(chain.map { it.encoded })
 
     private fun trusted(decision: TrustDecision) = decision as TrustDecision.Trusted
 
@@ -405,7 +410,7 @@ class X509TrustEvaluatorTest {
 
     @Test
     fun `an empty chain is untrusted`() {
-        val decision = evaluator(root).evaluate(IssuerTrustInput(null, null, emptyList()))
+        val decision = evaluator(root).evaluate(input(emptyList()))
         assertThat(untrusted(decision)).isEqualTo("the issuer sent no certificate chain")
     }
 
@@ -421,9 +426,102 @@ class X509TrustEvaluatorTest {
                 listOf(signer.encoded.dropLast(8)),
             )
         garbage.forEach { chain ->
-            val decision = evaluator.evaluate(IssuerTrustInput(null, null, chain))
+            val decision = evaluator.evaluate(input(chain))
             assertThat(untrusted(decision)).isEqualTo("the issuer certificate chain is not trusted")
         }
+    }
+
+    @Test
+    fun `only an mdoc is answered, before any certificate is read`() {
+        val sdJwt = IssuerTrustInput("https://issuer.example", null, listOf(signer.encoded, intermediate.encoded))
+        val reason = "the trust list answers for an mdoc only"
+        assertThat(untrusted(evaluator(root).evaluate(sdJwt))).isEqualTo(reason)
+        val garbage = IssuerTrustInput(null, null, listOf("not base64 !!"))
+        assertThat(untrusted(evaluator(root).evaluate(garbage))).isEqualTo(reason)
+        assertTrusted(evaluator(root).evaluate(input(signer, intermediate)))
+    }
+
+    /** Sequences of indefinite length one inside another, which a parser follows by recursion. */
+    private fun nested(depth: Int): String =
+        Base64.getEncoder().encodeToString(ByteArray(depth * 2) { if (it % 2 == 0) 0x30 else 0x80.toByte() })
+
+    @Test
+    fun `an entry nested without end is untrusted, and never an error`() {
+        val reason = "the issuer certificate chain is not trusted"
+        for (chain in listOf(listOf(nested(200_000)), listOf(signer.encoded, nested(200_000)))) {
+            assertThat(untrusted(evaluator(root).evaluate(input(chain)))).isEqualTo(reason)
+        }
+    }
+
+    @Test
+    fun `an entry that is not DER is untrusted, as PEM text is`() {
+        val pem = "-----BEGIN CERTIFICATE-----\n${signer.encoded}\n-----END CERTIFICATE-----\n"
+        val encoded = Base64.getEncoder().encodeToString(pem.toByteArray())
+        assertUntrusted(evaluator(signer).evaluate(input(listOf(encoded))))
+    }
+
+    @Test
+    fun `an evaluation that runs out of stack is untrusted`() {
+        val exhausting =
+            object : Clock() {
+                override fun getZone() = ZoneOffset.UTC
+
+                override fun withZone(zone: ZoneId?) = this
+
+                override fun instant(): Instant = throw StackOverflowError()
+            }
+        val evaluator = X509TrustEvaluator(listOf(X509TrustAnchor(root.certificate)), exhausting)
+        assertThat(untrusted(evaluator.evaluate(input(signer, intermediate))))
+            .isEqualTo("the issuer certificate chain is not trusted")
+    }
+
+    @Test
+    fun `a signer or CA signed with SHA-1 or MD5 is untrusted by path validation`() {
+        val rsaRoot = TestPki.certificate("RSA root", keys = TestPki.keyPair("RSA"))
+        val weak = listOf("SHA1withRSA", "MD5withRSA", "SHA1withRSAandMGF1")
+        for (algorithm in weak) {
+            val leaf = TestPki.certificate("Weak", issuer = rsaRoot, ca = false, signatureAlgorithm = algorithm)
+            assertThat(evaluator(rsaRoot).evaluate(input(leaf)))
+                .`as`(algorithm)
+                .isInstanceOf(TrustDecision.Untrusted::class.java)
+        }
+        val sha1Leaf = TestPki.certificate("Weak EC", issuer = root, ca = false, signatureAlgorithm = "SHA1withECDSA")
+        assertUntrusted(evaluator(root).evaluate(input(sha1Leaf)))
+        val weakCa = TestPki.certificate("Weak CA", issuer = root, signatureAlgorithm = "SHA1withECDSA")
+        val leaf = TestPki.certificate("Below weak CA", issuer = weakCa, ca = false)
+        assertUntrusted(evaluator(root).evaluate(input(leaf, weakCa)))
+        // Pinned, the certificate is trusted for itself, whatever signed it.
+        assertTrusted(evaluator(sha1Leaf).evaluate(input(sha1Leaf)))
+    }
+
+    @Test
+    fun `the self-signature of an anchor is not held to the signature algorithms`() {
+        for (constraint in listOf(null, "O=Allowed")) {
+            val old =
+                TestPki.certificate("Old root", signatureAlgorithm = "SHA1withECDSA", permittedSubtree = constraint)
+            val leaf = TestPki.certificate("Leaf", issuer = old, ca = false, subject = "O=Allowed,CN=Leaf")
+            assertTrusted(evaluator(old).evaluate(input(leaf)))
+            assertTrusted(evaluator(old).evaluate(input(leaf, old)))
+        }
+        for (algorithm in listOf("SHA384withRSA", "SHA256withRSAandMGF1")) {
+            val rsaRoot = TestPki.certificate("RSA root", keys = TestPki.keyPair("RSA"))
+            val leaf = TestPki.certificate("Leaf", issuer = rsaRoot, ca = false, signatureAlgorithm = algorithm)
+            assertThat(evaluator(rsaRoot).evaluate(input(leaf)))
+                .`as`(algorithm)
+                .isInstanceOf(TrustDecision.Trusted::class.java)
+        }
+    }
+
+    @Test
+    fun `an RSA key of less than 2048 bits below the anchor is untrusted`() {
+        val short = TestPki.keyPair("RSA", rsaBits = 1024)
+        val leaf = TestPki.certificate("Short leaf", issuer = root, ca = false, keys = short)
+        assertUntrusted(evaluator(root).evaluate(input(leaf)))
+        val shortCa = TestPki.certificate("Short CA", issuer = root, keys = short)
+        val below = TestPki.certificate("Below short CA", issuer = shortCa, ca = false)
+        assertUntrusted(evaluator(root).evaluate(input(below, shortCa)))
+        val long = TestPki.certificate("Long leaf", issuer = root, ca = false, keys = TestPki.keyPair("RSA"))
+        assertTrusted(evaluator(root).evaluate(input(long)))
     }
 
     @Test
@@ -482,7 +580,7 @@ class X509TrustEvaluatorTest {
         val anchors = X509TrustAnchor.fromPem(pem, setOf("eu.europa.ec.av.1"))
         assertThat(anchors).hasSize(1)
         val body = pem.lines().filterNot { it.startsWith("-----") || it.isBlank() }.joinToString("")
-        val chain = IssuerTrustInput(null, null, listOf(body))
+        val chain = input(listOf(body))
         val at = { instant: String -> X509TrustEvaluator(anchors, Clock.fixed(Instant.parse(instant), ZoneOffset.UTC)) }
 
         val decision = trusted(at("2026-12-18T12:00:00Z").evaluate(chain))

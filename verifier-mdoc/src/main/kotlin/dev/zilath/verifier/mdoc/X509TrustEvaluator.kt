@@ -20,10 +20,12 @@ import com.nimbusds.jose.jwk.Curve
 import com.nimbusds.jose.jwk.ECKey
 import com.nimbusds.jose.jwk.JWK
 import com.nimbusds.jose.jwk.RSAKey
+import dev.zilath.verifier.core.CredentialFormat
 import dev.zilath.verifier.core.IssuerTrustInput
 import dev.zilath.verifier.core.TrustDecision
 import dev.zilath.verifier.core.TrustEvaluator
 import java.nio.ByteBuffer
+import java.security.AlgorithmParameters
 import java.security.GeneralSecurityException
 import java.security.cert.CertPathValidator
 import java.security.cert.CertPathValidatorException
@@ -33,6 +35,7 @@ import java.security.cert.TrustAnchor
 import java.security.cert.X509Certificate
 import java.security.interfaces.ECPublicKey
 import java.security.interfaces.RSAPublicKey
+import java.security.spec.PSSParameterSpec
 import java.time.Clock
 import java.util.Base64
 import java.util.Date
@@ -72,13 +75,21 @@ import java.util.Date
  *
  * A signer pinned on its own has no path below it: nothing applies.
  *
+ * Of the certificates below an anchor, the signer included, none may be signed with MD2, MD4,
+ * MD5 or SHA-1, nor have an RSA key of less than 2048 bits. The anchor's own signature and a
+ * signer pinned on its own are not held to this.
+ *
  * A CA whose key is on a curve the JDK does not have, such as the brainpool ones, cannot vouch for
  * a path: pin the signer instead.
  *
- * Never throws: whatever goes wrong, an empty chain, a certificate that does not decode, a
- * path that does not validate, is [TrustDecision.Untrusted] with a fixed phrase. The decision
- * carries the signer's key as the only issuer key, and the [X509TrustAnchor.docTypes] of the
- * anchor that decided as its credential types.
+ * It answers for an mdoc only: the certificates of an mdoc name its issuer, while those of an
+ * SD-JWT VC would also have to be tied to its `iss`, which is not checked here. A request for any
+ * other [IssuerTrustInput.format] is [TrustDecision.Untrusted] before a certificate is read.
+ *
+ * Never throws: whatever goes wrong, an empty chain, a certificate that does not decode or is not
+ * DER, a path that does not validate or that runs out of stack, is [TrustDecision.Untrusted]
+ * with a fixed phrase. The decision carries the signer's key as the only issuer key, and the
+ * [X509TrustAnchor.docTypes] of the anchor that decided as its credential types.
  *
  * @throws IllegalArgumentException when two anchors with the same subject name and the same
  *   public key have different doc types, which would make the credential types depend on which
@@ -115,14 +126,19 @@ class X509TrustEvaluator(
         }
     }
 
-    override fun evaluate(issuerChain: IssuerTrustInput): TrustDecision =
-        try {
+    override fun evaluate(issuerChain: IssuerTrustInput): TrustDecision {
+        if (issuerChain.format != CredentialFormat.MDOC) return untrusted(REASON_NOT_AN_MDOC)
+        return try {
             decide(issuerChain.certificateChain)
         } catch (ignored: Exception) {
             // Whatever the cause, the answer is the same, and the detail is a fixed phrase: the
             // exception's text would quote a certificate, which someone else wrote.
             untrusted(REASON_NOT_TRUSTED)
+        } catch (ignored: StackOverflowError) {
+            // Certificates are parsed by recursion, and this one was written by someone else.
+            untrusted(REASON_NOT_TRUSTED)
         }
+    }
 
     private fun decide(encodedChain: List<String>): TrustDecision {
         if (encodedChain.isEmpty()) return untrusted(REASON_EMPTY_CHAIN)
@@ -187,10 +203,16 @@ class X509TrustEvaluator(
             else -> throw IllegalArgumentException("unsupported issuer key type")
         }
 
-    private fun certificateOf(encoded: String): X509Certificate =
-        CertificateFactory
-            .getInstance("X.509")
-            .generateCertificate(Base64.getDecoder().decode(encoded).inputStream()) as X509Certificate
+    /**
+     * The certificate [encoded] is the DER of. Only a SEQUENCE of definite length is handed to the
+     * JDK, which also reads PEM text, and follows one of indefinite length by recursion, as deep
+     * as its sender nested it. DER has no indefinite length, so no certificate is refused.
+     */
+    private fun certificateOf(encoded: String): X509Certificate {
+        val der = Base64.getDecoder().decode(encoded)
+        require(der.size >= 2 && der[0] == DER_SEQUENCE && der[1] != INDEFINITE_LENGTH) { "not a DER certificate" }
+        return CertificateFactory.getInstance("X.509").generateCertificate(der.inputStream()) as X509Certificate
+    }
 
     private fun validates(
         path: List<X509Certificate>,
@@ -215,6 +237,7 @@ class X509TrustEvaluator(
         anchor: X509TrustAnchor,
         at: Date,
     ) {
+        checkStrength(path)
         val certificate = anchor.certificate
         val (certificates, trusted) =
             if (certificate in constrained) {
@@ -265,6 +288,36 @@ class X509TrustEvaluator(
             }
         }
 
+        /**
+         * Refuses a certificate of [path], the ones below an anchor, signed with a hash that is
+         * broken or holding an RSA key that is too short. Checked here: what the JDK's PKIX
+         * refuses depends on its security properties and on the providers installed.
+         */
+        fun checkStrength(path: List<X509Certificate>) {
+            for (certificate in path) {
+                if (isSignedWithBrokenHash(certificate)) {
+                    throw CertPathValidatorException("a certificate is signed with a broken hash")
+                }
+                val key = certificate.publicKey
+                if (key is RSAPublicKey && key.modulus.bitLength() < MIN_RSA_BITS) {
+                    throw CertPathValidatorException("a certificate has an RSA key that is too short")
+                }
+            }
+        }
+
+        /** RSASSA-PSS names its hash in its parameters, where SHA-1 is the one left unsaid. */
+        fun isSignedWithBrokenHash(certificate: X509Certificate): Boolean {
+            val encoded = certificate.sigAlgParams
+            return when {
+                certificate.sigAlgOID != RSASSA_PSS_OID -> certificate.sigAlgOID in BROKEN_SIGNATURE_OIDS
+                encoded == null -> true
+                else -> {
+                    val parameters = AlgorithmParameters.getInstance("RSASSA-PSS").apply { init(encoded) }
+                    parameters.getParameterSpec(PSSParameterSpec::class.java).digestAlgorithm in BROKEN_PSS_HASHES
+                }
+            }
+        }
+
         fun X509TrustAnchor.hasNameAndKeyOf(other: X509Certificate): Boolean =
             certificate.subjectX500Principal == other.subjectX500Principal &&
                 certificate.publicKey.encoded.contentEquals(other.publicKey.encoded)
@@ -272,6 +325,25 @@ class X509TrustEvaluator(
         fun X509TrustAnchor.isValidAt(at: Date): Boolean = runCatching { certificate.checkValidity(at) }.isSuccess
 
         const val NAME_CONSTRAINTS_OID = "2.5.29.30"
+        const val RSASSA_PSS_OID = "1.2.840.113549.1.1.10"
+        const val MIN_RSA_BITS = 2048
+
+        /** The signature algorithms over MD2, MD4, MD5 or SHA-1, with their older identifiers. */
+        val BROKEN_SIGNATURE_OIDS =
+            setOf(
+                "1.2.840.113549.1.1.2", // md2WithRSAEncryption
+                "1.2.840.113549.1.1.3", // md4WithRSAEncryption
+                "1.2.840.113549.1.1.4", // md5WithRSAEncryption
+                "1.2.840.113549.1.1.5", // sha1WithRSAEncryption
+                "1.3.14.3.2.3", // md5WithRSA
+                "1.3.14.3.2.29", // sha1WithRSA
+                "1.2.840.10040.4.3", // dsa-with-sha1
+                "1.3.14.3.2.27", // dsaWithSHA1
+                "1.2.840.10045.4.1", // ecdsa-with-SHA1
+            )
+        val BROKEN_PSS_HASHES = setOf("MD2", "MD5", "SHA-1")
+        const val DER_SEQUENCE: Byte = 0x30
+        const val INDEFINITE_LENGTH: Byte = -128
         const val DER_OCTET_STRING = 0x04
         const val DER_LONG_FORM = 0x80
         const val BYTE_MASK = 0xFF
@@ -302,6 +374,7 @@ class X509TrustEvaluator(
             return der.copyOfRange(offset, der.size)
         }
 
+        const val REASON_NOT_AN_MDOC = "the trust list answers for an mdoc only"
         const val REASON_EMPTY_CHAIN = "the issuer sent no certificate chain"
         const val REASON_NOT_TRUSTED = "the issuer certificate chain is not trusted"
     }
