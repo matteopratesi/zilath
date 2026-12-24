@@ -29,6 +29,8 @@ import org.multipaz.cbor.Cbor
 import org.multipaz.cbor.CborArray
 import org.multipaz.cbor.CborMap
 import org.multipaz.cbor.DataItem
+import org.multipaz.cbor.IndefLengthBstr
+import org.multipaz.cbor.IndefLengthTstr
 import org.multipaz.cbor.Nint
 import org.multipaz.cbor.Simple
 import org.multipaz.cbor.Tagged
@@ -65,15 +67,18 @@ import kotlin.time.toKotlinInstant
  * item is encoded again, and must give back the bytes received. That refuses a key sent twice
  * anywhere outside the byte strings that carry embedded CBOR, and also any encoding other than
  * the one Multipaz writes, such as an integer in a longer form than it needs, which RFC 8949
- * §4.1 does not forbid a wallet to send. The structure of the DeviceResponse is checked here,
+ * §4.1 does not forbid a wallet to send. Multipaz keeps a key of indefinite length apart from the
+ * same text or bytes of definite length, and writes each back as it was, so no map may have a key
+ * of indefinite length. The structure of the DeviceResponse is checked here,
  * on the decoded item, before Multipaz parses the document: Multipaz would parse every
  * kind of document the response carries, and accept a version other than "1.0".
  *
  * That says nothing of the inside of the byte strings, where there are two rules more. Multipaz
  * checks a signature over the protected header, and the device signature over the device signed
  * elements, as it would write them: they must be, byte for byte, what it writes. The Mobile Security
- * Object and every element handed over must encode again to the bytes they were read from. An element
- * that was not requested is held to neither, and is never handed over.
+ * Object and every element handed over must encode again to the bytes they were read from, and no map
+ * of theirs may have a key of indefinite length. An element that was not requested is held to
+ * neither, and is never handed over.
  *
  * A member of the document that is not looked at here is ignored, the `errors` a wallet may report
  * there included: no signature covers it, and nothing of it is handed over.
@@ -98,7 +103,7 @@ internal class MultipazMdocEngine : MdocEngine {
             } catch (ignored: IllegalArgumentException) {
                 reject(RejectionReason.MALFORMED, MdocPhrases.NOT_CBOR)
             }
-        if (!Cbor.encode(root).contentEquals(deviceResponse)) {
+        if (!Cbor.encode(root).contentEquals(deviceResponse) || hasIndefiniteLengthKey(root)) {
             reject(RejectionReason.MALFORMED, MdocPhrases.NOT_AS_ENCODED)
         }
         val documentItem = singleDocumentOf(root)
@@ -173,9 +178,9 @@ internal class MultipazMdocEngine : MdocEngine {
 
     /**
      * The Mobile Security Object [issuerAuth] signs, as the map it is in CBOR, once it encodes again
-     * to the bytes signed, which a key present twice does not, and the names of its members are plain
-     * text strings, since a `status` whose name is a text string of indefinite length would be there
-     * and not be found. It is embedded CBOR by its tag, which Multipaz does not look at, and its
+     * to the bytes signed, which a key present twice does not, the names of its members are plain
+     * text strings, and no map in it has a key of indefinite length, since a `status` with such a name
+     * would be there and not be found. It is embedded CBOR by its tag, which Multipaz does not look at, and its
      * version is "1.0": Multipaz only warns about one it does not know.
      */
     private fun mobileSecurityObjectOf(issuerAuth: CoseSign1): CborMap {
@@ -187,7 +192,8 @@ internal class MultipazMdocEngine : MdocEngine {
             Cbor.encode(embedded).contentEquals(payload) &&
                 Cbor.encode(mso).contentEquals(signed) &&
                 mso is CborMap &&
-                mso.items.keys.all { it is Tstr }
+                mso.items.keys.all { it is Tstr } &&
+                !hasIndefiniteLengthKey(mso)
         if (!oneReading) reject(RejectionReason.MALFORMED, MdocPhrases.MSO_NOT_AS_ENCODED)
         if ((mso.getOrNull("version") as? Tstr)?.value != SUPPORTED_VERSION) {
             reject(RejectionReason.UNSUPPORTED_FORMAT, MdocPhrases.UNSUPPORTED_MSO_VERSION)
@@ -265,6 +271,22 @@ internal class MultipazMdocEngine : MdocEngine {
         val UNSUPPORTED_MEMBERS = setOf("documentErrors", "zkDocuments", "encryptedDocuments", "otherDocuments")
     }
 }
+
+/**
+ * Whether a map of [item], itself included, has a text or byte string of indefinite length as a key.
+ * It does not look inside byte strings. The recursion is bounded by the nesting [checkCborShape]
+ * accepts.
+ */
+private fun hasIndefiniteLengthKey(item: DataItem): Boolean =
+    when (item) {
+        is CborMap ->
+            item.items.any { (key, value) ->
+                key is IndefLengthTstr || key is IndefLengthBstr || hasIndefiniteLengthKey(value)
+            }
+        is CborArray -> item.items.any(::hasIndefiniteLengthKey)
+        is Tagged -> hasIndefiniteLengthKey(item.taggedItem)
+        else -> false
+    }
 
 private val CURVES = mapOf(EcCurve.P256 to Curve.P_256, EcCurve.P384 to Curve.P_384, EcCurve.P521 to Curve.P_521)
 
@@ -399,14 +421,16 @@ private class MultipazVerifiedDocument(
     /**
      * The value of [item], once the item it is read from encodes again to what the issuer signed.
      * Multipaz compared the digest of the bytes received, which a member present twice, or text
-     * that is not UTF-8, leaves right while the value read is only one of the readings.
+     * that is not UTF-8, leaves right while the value read is only one of the readings. A key of
+     * indefinite length leaves it right too, and is a second reading of the key of definite length.
      */
     private fun signedValueOf(
         namespace: String,
         item: IssuerSignedItem,
     ): JsonElement {
         val digest = runBlocking { item.calculateDigest(document.mso.digestAlgorithm) }
-        if (document.mso.valueDigests[namespace]?.get(item.digestId) != digest) {
+        val asSigned = document.mso.valueDigests[namespace]?.get(item.digestId) == digest
+        if (!asSigned || hasIndefiniteLengthKey(item.dataItem)) {
             reject(RejectionReason.MALFORMED, MdocPhrases.ELEMENT_NOT_AS_SIGNED)
         }
         return jsonOf(item.dataElementValue)

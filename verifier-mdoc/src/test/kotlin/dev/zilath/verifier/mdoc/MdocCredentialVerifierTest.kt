@@ -34,6 +34,7 @@ import org.multipaz.cbor.Cbor
 import org.multipaz.cbor.CborArray
 import org.multipaz.cbor.CborMap
 import org.multipaz.cbor.DataItem
+import org.multipaz.cbor.IndefLengthTstr
 import org.multipaz.cbor.Tstr
 import org.multipaz.cbor.Uint
 import org.multipaz.cbor.toDataItem
@@ -246,6 +247,15 @@ class MdocCredentialVerifierTest {
         val secondDocType = Tstr("docType") to Cbor.encode(document.items.getValue(Tstr("docType")))
         val docTypeTwice = encodedMap(*document.encodedPairs(), secondDocType)
         val oneDocument = byteArrayOf(0x81.toByte()) + docTypeTwice
+        val response = encodedMap(*valid().with("documents", null).encodedPairs(), Tstr("documents") to oneDocument)
+        assertRejected(verify(encoded(response)), RejectionReason.MALFORMED, MdocPhrases.NOT_AS_ENCODED)
+    }
+
+    @Test
+    fun `a key of indefinite length is malformed, wherever it is in the response`() {
+        val document = (valid().items.getValue(Tstr("documents")) as CborArray).items.single() as CborMap
+        val twin = IndefLengthTstr(listOf("docType")) to Cbor.encode(Tstr("another.doctype"))
+        val oneDocument = byteArrayOf(0x81.toByte()) + encodedMap(*document.encodedPairs(), twin)
         val response = encodedMap(*valid().with("documents", null).encodedPairs(), Tstr("documents") to oneDocument)
         assertRejected(verify(encoded(response)), RejectionReason.MALFORMED, MdocPhrases.NOT_AS_ENCODED)
     }

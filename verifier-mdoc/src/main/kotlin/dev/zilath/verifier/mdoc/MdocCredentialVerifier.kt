@@ -46,9 +46,9 @@ import java.util.Base64
  * 2. the presentation is no longer than the `maxLength` of
  *    [VerificationContext.presentationLimits], before it is decoded;
  * 3. it is base64url, of at most `maxDeviceResponseBytes` bytes, and CBOR with every integer and
- *    length in its shortest form, no map key sent twice, none that is an array, a map or a tag, no
- *    more than 32 arrays, maps and tags one inside another, the embedded CBOR included, nor a COSE
- *    header or key of more than 32 labels;
+ *    length in its shortest form, no map key sent twice, none that is an array, a map, a tag or a
+ *    string of indefinite length, no more than 32 arrays, maps and tags one inside another, the
+ *    embedded CBOR included, nor a COSE header or key of more than 32 labels;
  * 4. it is a DeviceResponse version "1.0" with status 0 and one document, whose Mobile Security
  *    Object is version "1.0" too;
  * 5. the document carries from one to 8 certificates of its issuer, and the issuer signature and
