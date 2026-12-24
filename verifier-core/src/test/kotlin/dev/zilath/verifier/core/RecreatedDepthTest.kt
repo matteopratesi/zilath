@@ -101,6 +101,46 @@ class RecreatedDepthTest {
             )
     }
 
+    /**
+     * [levels] array disclosures, each naming the one before it once where the library looks and
+     * [repeats] times in an array directly inside an array, where it does not. Put back together,
+     * the credential holds [repeats] + 1 times more at each level.
+     */
+    private fun multiplying(
+        levels: Int,
+        repeats: Int,
+    ): String {
+        val chain = mutableListOf("""["salt0",1]""")
+        repeat(levels) { index ->
+            val element = """{"...":"${digest(chain.last())}"}"""
+            val hidden = List(repeats) { element }.joinToString(",")
+            chain += """["salt${index + 1}",{"a":[$element],"b":[[$hidden]]}]"""
+        }
+        val top = mapOf("..." to digest(chain.last()))
+        return TestVectors.handMade(mapOf("chain" to listOf(top)), chain, referenced = false)
+    }
+
+    @Test
+    fun `a digest that stands twice is refused, wherever it stands and whatever it names`() {
+        val refused =
+            VerificationResult.Rejected(
+                RejectionReason.DISCLOSURE_TAMPERED,
+                "a digest stands more than once in the credential",
+            )
+        assertThat(verifyPresentation(multiplying(levels = 1, repeats = 1))).isEqualTo(refused)
+        val decoy = mapOf("..." to digest("""["never presented",1]"""))
+        val decoys = TestVectors.handMade(mapOf("a" to listOf(decoy), "b" to listOf(listOf(decoy))))
+        assertThat(verifyPresentation(decoys)).isEqualTo(refused)
+    }
+
+    @Test
+    fun `digests repeated to multiply the credential at each level cost no time`() {
+        val compact = multiplying(levels = 7, repeats = 7)
+        val start = System.nanoTime()
+        assertThat(verifyPresentation(compact)).isInstanceOf(VerificationResult.Rejected::class.java)
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(1))
+    }
+
     @Test
     fun `digests that lead back to each other end the measure`() {
         // No real hash lets a credential do this: measured on the signed form directly.
