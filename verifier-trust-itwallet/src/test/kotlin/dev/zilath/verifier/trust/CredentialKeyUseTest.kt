@@ -97,6 +97,13 @@ class CredentialKeyUseTest {
     }
 
     @Test
+    fun `an operation nobody registered beside verify does not drop the key`() {
+        // RFC 7517 §4.3: "Other values MAY be used." The parser of the JWK refuses them.
+        val decision = decide(key("private-use", "use" to "sig", "key_ops" to listOf("verify", "attest")))
+        assertThat(trustedKeyIds(decision)).containsExactly("private-use")
+    }
+
+    @Test
     fun `a key whose key_ops is not a list verifies no credential`() {
         assertThat(untrustedReason(decide(key("text", "key_ops" to "verify"))))
             .contains("no credential signing keys")
