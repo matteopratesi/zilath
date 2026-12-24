@@ -31,11 +31,30 @@ import com.nimbusds.jose.jwk.JWK
  * the fallback hands over a different, unconstrained one. A leaf that published no
  * openid_credential_issuer at all got the same gift. Federation keys sign entity
  * statements; credential keys sign credentials. The separation is the point.
+ *
+ * Keys the issuer says are not for signing are left out: see [maySignCredentials].
  */
-internal fun credentialKeysOf(issuerMetadata: Map<*, *>?): List<JWK> =
-    jwksOf(issuerMetadata?.get("jwks") as? Map<*, *>).ifEmpty {
+internal fun credentialKeysOf(issuerMetadata: Map<*, *>?): List<JWK> {
+    val published = (issuerMetadata?.get("jwks") as? Map<*, *>)?.get("keys") as? List<*>
+    return jwksOf(mapOf("keys" to published.orEmpty().filter(::maySignCredentials))).ifEmpty {
         trustFail("the resolved metadata advertises no credential signing keys")
     }
+}
+
+/**
+ * Whether the published [key] may verify a credential: not one whose `use` is other than `sig`
+ * (OID-FED 1.0 §5.2.1 requires `use` where signing and encryption keys share a set), whose
+ * `key_ops` lack `verify`, or that is `revoked` with the reason `compromised`. `exp`, `nbf` and
+ * the other reasons for revocation are not looked at: a long-lived credential signed while the
+ * key was good stays valid.
+ */
+private fun maySignCredentials(key: Any?): Boolean {
+    val entry = key as? Map<*, *> ?: return false
+    val operations = entry["key_ops"]
+    return (entry["use"] == null || entry["use"] == "sig") &&
+        (operations == null || (operations as? List<*>)?.contains("verify") == true) &&
+        (entry["revoked"] as? Map<*, *>)?.get("reason") != "compromised"
+}
 
 /**
  * The credential types the leaf may issue: the `vct` of every SD-JWT entry (`dc+sd-jwt`,

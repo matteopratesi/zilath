@@ -243,4 +243,53 @@ class ConstraintsTest {
             }
         assertThat(untrustedReason(resolveOnline(outsideNamespace))).contains("naming constraints")
     }
+
+    @Test
+    fun `the absolute form of a host, with its trailing dot, does not slip past an exclusion`() {
+        fun named(constraints: Map<String, Any?>) = directChain(mapOf("naming_constraints" to constraints))
+
+        val domain =
+            "." +
+                java.net
+                    .URI(TestVectors.ISSUER)
+                    .host
+                    .substringAfter('.')
+        val host = java.net.URI(TestVectors.ISSUER).host
+        for (excluded in listOf(domain, host, "$host.", "$domain.")) {
+            assertThat(untrustedReason(decideAbout("$host.", mapOf("excluded" to listOf(excluded)))))
+                .describedAs(excluded)
+                .contains("naming constraints")
+            assertThat(untrustedReason(decide(named(mapOf("excluded" to listOf(excluded))))))
+                .describedAs(excluded)
+                .contains("naming constraints")
+        }
+        // A trailing dot changes nothing for a host that is permitted.
+        for (permitted in listOf(host, "$host.")) {
+            assertThat(trustedKeyIds(decideAbout("$host.", mapOf("permitted" to listOf(permitted)))))
+                .describedAs(permitted)
+                .containsExactly(issuerKid)
+            assertThat(trustedKeyIds(decide(named(mapOf("permitted" to listOf(permitted))))))
+                .containsExactly(issuerKid)
+        }
+    }
+
+    /** A direct chain about the leaf whose entity id has [host] as its host. */
+    private fun decideAbout(
+        host: String,
+        naming: Map<String, Any?>,
+    ): dev.zilath.verifier.core.TrustDecision {
+        val id = "https://$host"
+        val leaf =
+            FederationFixtures.signedStatement(FederationFixtures.leafFederationKey, id, id) {
+                claim("jwks", FederationFixtures.jwksClaim(FederationFixtures.leafFederationKey))
+                claim("authority_hints", listOf(FederationFixtures.ANCHOR_ID))
+                claim("metadata", mapOf("openid_credential_issuer" to credentialIssuerSection()))
+            }
+        val statement =
+            FederationFixtures.signedStatement(FederationFixtures.anchorKey, FederationFixtures.ANCHOR_ID, id) {
+                claim("jwks", FederationFixtures.jwksClaim(FederationFixtures.leafFederationKey))
+                claim("constraints", mapOf("naming_constraints" to naming))
+            }
+        return chainEvaluator().evaluate(inputFor(id, listOf(leaf, statement)))
+    }
 }

@@ -103,7 +103,8 @@ internal fun checkPathAndNamingConstraints(subordinates: List<EntityStatement>) 
  * RFC 5280 §4.2.1.10, the URI form, on the host of an entity identifier: a constraint that
  * starts with a period is a domain, satisfied by any host with one or more labels in front
  * of it (".example.com" admits "host.example.com", not "example.com"); any other
- * constraint names exactly one host. Comparison is case-insensitive, as DNS names are. An
+ * constraint names exactly one host. Comparison is case-insensitive, as DNS names are, and
+ * ignores the trailing dot of an absolute name: `host.example.com.` is the same host. An
  * excluded match wins over a permitted one; when `permitted` is present, a host must match
  * one of its entries — an empty list permits nothing. An identifier whose host cannot be
  * read satisfies nothing.
@@ -112,7 +113,7 @@ private fun satisfiesNamingConstraints(
     entityId: String,
     constraints: Constraints,
 ): Boolean {
-    val host = runCatching { URI(entityId).host }.getOrNull()?.lowercase(Locale.ROOT) ?: return false
+    val host = runCatching { URI(entityId).host }.getOrNull()?.let(::comparableName) ?: return false
     return constraints.excluded.orEmpty().none { hostMatches(host, it) } &&
         (constraints.permitted?.any { hostMatches(host, it) } ?: true)
 }
@@ -121,9 +122,11 @@ private fun hostMatches(
     host: String,
     constraint: String,
 ): Boolean {
-    val name = constraint.lowercase(Locale.ROOT)
+    val name = comparableName(constraint)
     return if (name.startsWith(".")) host.endsWith(name) else host == name
 }
+
+private fun comparableName(name: String): String = name.lowercase(Locale.ROOT).removeSuffix(".")
 
 /**
  * §6.2.3: removes from the leaf's [metadata] every entity type that a statement in
