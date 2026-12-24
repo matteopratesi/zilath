@@ -32,14 +32,18 @@ jobs:
         with:
           cache-provider: basic
       # Keeps the rule above true: a step referring to an action by anything but a full commit
-      # SHA fails the build. The value of each uses: is checked, not the line, so a SHA in a
-      # trailing comment does not excuse a tag. References to this repository need none:
-      # ./path, and $/path, which GitHub resolves at the running commit and which must not
-      # carry an @ref at all.
+      # SHA fails the build, however the YAML spells it.
       - name: Refuse actions referenced by tag
+        run: ruby scripts/check-action-pins.rb
+      # An also-trust entry is what regenerating the file writes when the bytes of an already
+      # pinned version have changed. It makes both the old and the new bytes acceptable, so the
+      # build below would pass and say nothing.
+      - name: Refuse a second checksum for a pinned dependency
         run: |
-          unpinned="$(grep -hE '^[[:space:]]*-?[[:space:]]*uses:' .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null \
-            | sed -E 's/^[[:space:]]*-?[[:space:]]*uses:[[:space:]]*//; s/[[:space:]]+#.*$//; s/^["'"'"']//; s/["'"'"']$//' \
-            | grep -vE '^\./' | grep -vE '^\$/[^@[:space:]]+$' | grep -vE '^[^@[:space:]]+@[0-9a-f]{40}$' || true)"
-          if [ -n "$unpinned" ]; then echo "actions not pinned to a full commit SHA:"; echo "$unpinned"; exit 1; fi
-      - run: ./gradlew build
+          if grep -n also-trust gradle/verification-metadata.xml; then
+            echo "the bytes of a pinned version changed: compare them with what its publisher shows"
+            exit 1
+          fi
+      # javadocJar is not part of build, and it is the only task that resolves the documentation
+      # generator: without it a wrong checksum there would first show on the release machine.
+      - run: ./gradlew build javadocJar
