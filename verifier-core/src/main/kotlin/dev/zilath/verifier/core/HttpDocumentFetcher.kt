@@ -40,13 +40,19 @@ import javax.net.ssl.SSLSocketFactory
  * connection (DNS rebinding) has nothing to change. Over https the TLS session is still opened
  * for the name — its SNI, and the certificate verified against it.
  *
- * The request is one HTTP/1.1 GET of at most 8 KiB, and no redirect is followed: a redirect is a
- * failure. A URL longer than that is refused before anything is done with it. Each address of
- * the host is given [connectTimeout] to accept, one after the other, and the whole fetch — the
+ * The request is one HTTP/1.1 GET of at most 8 KiB. It names itself `User-Agent: zilath`, asks
+ * in `Accept` for a status list token while admitting any other type, and for the body as it
+ * is; a server that compresses it with gzip all the same is read too, and no other content
+ * coding. No redirect is followed: a redirect is a failure, also where the Token Status List
+ * draft would let a status provider answer with one. A URL longer than a request may be is
+ * refused before anything is done with it. At most 4 of the host's addresses are tried, of
+ * both families when it has both, one after the other, each given [connectTimeout] to accept,
+ * and none after one whose certificate is refused. The whole fetch — the
  * name lookup, the connections, the TLS handshake, the response — must complete within
  * [totalTimeout]: when that is over the socket is closed under whatever the fetch is waiting
  * for, so a server that sends a byte now and then, or stops reading, holds it no longer. A body
- * longer than [maxResponseBytes] is refused as it arrives, before it is held whole. Only a 200
+ * longer than [maxResponseBytes] is refused as it arrives, before it is held whole, and so is
+ * a compressed one that inflates beyond it. Neither timeout may exceed one hour. Only a 200
  * is a document: 404 and 410 throw [DocumentNotFoundException], the server's answer that there
  * is no such document, and anything else throws an [IOException], as does a response this
  * fetcher would have to guess how to read.
@@ -109,6 +115,8 @@ class HttpDocumentFetcher internal constructor(
     init {
         require(connectTimeout > Duration.ZERO) { "connectTimeout must be positive" }
         require(totalTimeout > Duration.ZERO) { "totalTimeout must be positive" }
+        require(connectTimeout <= MAX_TIMEOUT) { "connectTimeout must be at most one hour" }
+        require(totalTimeout <= MAX_TIMEOUT) { "totalTimeout must be at most one hour" }
         require(maxResponseBytes > 0) { "maxResponseBytes must be positive" }
     }
 
@@ -122,8 +130,23 @@ class HttpDocumentFetcher internal constructor(
      * Two of those are refusals that say nothing about the server, and have a type of their
      * own: [UnusableUrlException] and [LookupSlotsTakenException].
      */
+    override fun fetch(uri: String): String = get(uri, STATUS_LIST_MEDIA_TYPE)
+
+    /**
+     * [fetch], with `Accept` naming [mediaType] instead of a status list token: for the
+     * library's other documents.
+     */
+    @InternalZilathApi
+    fun fetch(
+        uri: String,
+        mediaType: String,
+    ): String = get(uri, mediaType)
+
     @OptIn(InternalZilathApi::class)
-    override fun fetch(uri: String): String {
+    private fun get(
+        uri: String,
+        mediaType: String,
+    ): String {
         // Before anything reads the URL: writing it in ASCII, as the request does, normalizes it,
         // and the time that takes grows with the square of a run of combining marks. The ASCII
         // form is never shorter than the URL, so no request that fits is refused here.
@@ -131,14 +154,16 @@ class HttpDocumentFetcher internal constructor(
         val deadline = FetchDeadline(totalTimeout)
         val target =
             usableHttpsUriOrNull(uri) ?: throw UnusableUrlException("refused: not a URL this fetcher dereferences")
-        val pinned = PinnedTarget(target, acceptedAddresses(target, deadline))
-        val response = pinnedGet(pinned, tls, connectTimeout, deadline, maxResponseBytes)
-        return when (val status = response.status) {
+        val pinned = PinnedTarget(target, acceptedAddresses(target, deadline), mediaType)
+        return documentOf(pinnedGet(pinned, tls, connectTimeout, deadline, maxResponseBytes))
+    }
+
+    private fun documentOf(response: PinnedResponse): String =
+        when (val status = response.status) {
             HTTP_OK -> String(response.body ?: ByteArray(0), Charsets.UTF_8)
             HTTP_NOT_FOUND, HTTP_GONE -> throw DocumentNotFoundException("the server answered $status")
             else -> throw IOException("the server answered $status")
         }
-    }
 
     /**
      * Looks up the hosts a trust evaluator depends on apart from the names strangers choose,
@@ -228,5 +253,10 @@ class LookupSlotsTakenException(
 private fun resolveAll(host: String): List<InetAddress> = InetAddress.getAllByName(host).toList()
 
 private const val HTTP_OK = 200
+
+/** draft-ietf-oauth-status-list §8.1. */
+private const val STATUS_LIST_MEDIA_TYPE = "application/statuslist+jwt"
+
+private val MAX_TIMEOUT: Duration = Duration.ofHours(1)
 private const val HTTP_NOT_FOUND = 404
 private const val HTTP_GONE = 410

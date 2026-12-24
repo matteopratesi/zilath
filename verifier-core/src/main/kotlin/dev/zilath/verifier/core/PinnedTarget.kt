@@ -26,14 +26,20 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.http.HttpTimeoutException
+import java.security.cert.CertificateException
 import java.time.Duration
+import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
-/** Where a GET goes: [target], and the [addresses] its host was checked to resolve to. */
+/**
+ * Where a GET goes: [target], and the [addresses] its host was checked to resolve to; and the
+ * [mediaType] of the document it asks for.
+ */
 internal class PinnedTarget(
     val target: URI,
     val addresses: List<InetAddress>,
+    val mediaType: String,
 )
 
 /**
@@ -41,7 +47,7 @@ internal class PinnedTarget(
  * else: the name is never resolved again, so the connection goes where the addresses were
  * checked to lead. Over https the TLS session is opened for the name in the URL — its SNI,
  * and the certificate verified against it — with [tls]. The body of a 200 is read within
- * [maxBodyBytes], and any other status's is not read at all.
+ * [maxBodyBytes], as received and as inflated, and any other status's is not read at all.
  *
  * All of it ends at [deadline], with an [HttpTimeoutException]: a [SocketCutoff] closes the
  * socket then. The timeout of each read is a second line only. It bounds the wait for the next
@@ -56,7 +62,7 @@ internal fun pinnedGet(
     maxBodyBytes: Int,
 ): PinnedResponse {
     // Built, and bounded, before anything connects.
-    val request = requestFor(pinned.target)
+    val request = requestFor(pinned.target, pinned.mediaType)
     val cutoff = SocketCutoff(deadline)
     try {
         return connect(pinned, tls, connectTimeout, deadline, cutoff).use { socket ->
@@ -64,7 +70,8 @@ internal fun pinnedGet(
                 write(request)
                 flush()
             }
-            Http1ResponseReader(BufferedInputStream(DeadlineInput(socket, deadline)), maxBodyBytes).read()
+            val input = BufferedInputStream(DeadlineInput(socket, deadline))
+            Http1ResponseReader(input, maxBodyBytes) { deadline.remaining() }.read()
         }
     } catch (failure: IOException) {
         throw if (cutoff.happened) deadline.exceeded(failure) else failure
@@ -75,13 +82,17 @@ internal fun pinnedGet(
 }
 
 /**
- * The request: a GET that asks for the body as it is, and for the connection to close after.
+ * The request: a GET that says who asks and for what, admitting a document served as any
+ * other type, that asks for the body as it is, and for the connection to close after.
  *
  * At most [MAX_REQUEST_BYTES], and every socket's send buffer holds [SEND_BUFFER_BYTES]: the
  * request is written into the buffer whole, so writing it does not block on a peer that stops
  * reading.
  */
-private fun requestFor(target: URI): ByteArray {
+private fun requestFor(
+    target: URI,
+    mediaType: String,
+): ByteArray {
     // java.net.URI accepts non-ASCII characters in a path or a query; the request line
     // carries them percent-encoded as UTF-8, as the URI's ASCII form writes them.
     val ascii = URI(target.toASCIIString())
@@ -89,13 +100,16 @@ private fun requestFor(target: URI): ByteArray {
     val host = if (target.port == -1) target.host else "${target.host}:${target.port}"
     // java.net.URI refuses whitespace and control characters, so none can reach the request
     // line; the check keeps that true whatever produced the URI.
-    if ("$requestTarget$host".any { it.isWhitespace() || it.isISOControl() }) {
+    val unwritable = "$requestTarget$host".any { it.isWhitespace() || it.isISOControl() }
+    if (unwritable || mediaType.any { it.isISOControl() }) {
         throw UnusableUrlException("refused: the URL cannot be written into a request")
     }
     val request =
         (
             "GET $requestTarget HTTP/1.1\r\n" +
                 "Host: $host\r\n" +
+                "User-Agent: zilath\r\n" +
+                "Accept: $mediaType, */*;q=0.1\r\n" +
                 "Accept-Encoding: identity\r\n" +
                 "Connection: close\r\n" +
                 "\r\n"
@@ -107,9 +121,10 @@ private fun requestFor(target: URI): ByteArray {
 internal fun requestTooLong() = UnusableUrlException("refused: a request longer than $MAX_REQUEST_BYTES bytes")
 
 /**
- * A socket to the first of [pinned]'s addresses that accepts within [connectTimeout] — and
- * within [deadline] — with TLS on it when the URL is https. [cutoff] has each one before it
- * connects.
+ * A socket to the first of [pinned]'s addresses to try ([addressesToTry]) that accepts within
+ * [connectTimeout] — and within [deadline] — with TLS on it when the URL is https. A refused
+ * certificate ends the attempts: the next address would answer for the same name. [cutoff]
+ * has each one before it connects.
  */
 private fun connect(
     pinned: PinnedTarget,
@@ -126,7 +141,7 @@ private fun connect(
             else -> HTTP_PORT
         }
     var failure: IOException? = null
-    for (address in pinned.addresses) {
+    for (address in addressesToTry(pinned.addresses)) {
         val timeout =
             minOf(connectTimeout.toMillis(), deadline.remaining().toMillis())
                 .coerceIn(1L, Int.MAX_VALUE.toLong())
@@ -139,6 +154,7 @@ private fun connect(
             socket.connect(InetSocketAddress(address, port), timeout)
             opened = if (target.scheme == "https") secured(socket, target, port, tls, deadline) else socket
         } catch (refused: IOException) {
+            if (isCertificateFailure(refused)) throw refused
             failure?.addSuppressed(refused) ?: run { failure = refused }
         } finally {
             // Closed on every path that does not hand it over, an unexpected exception included.
@@ -148,6 +164,21 @@ private fun connect(
     }
     throw failure ?: IOException("no address to connect to")
 }
+
+/**
+ * The addresses of [addresses] a fetch tries, in their order: the first [MAX_ADDRESSES_TRIED],
+ * the last of them giving way to the first of the other family when they are all of one.
+ */
+internal fun addressesToTry(addresses: List<InetAddress>): List<InetAddress> {
+    val first = addresses.take(MAX_ADDRESSES_TRIED)
+    val family = first.firstOrNull()?.javaClass
+    val other = addresses.firstOrNull { it.javaClass != family }
+    return if (other == null || other in first) first else first.dropLast(1) + other
+}
+
+private fun isCertificateFailure(failure: IOException): Boolean =
+    failure is SSLPeerUnverifiedException ||
+        generateSequence<Throwable>(failure) { it.cause }.any { it is CertificateException }
 
 /** [plain] under TLS for the name in [target], the certificate verified against that name. */
 private fun secured(
@@ -204,6 +235,9 @@ private class DeadlineInput(
 
 private const val HTTP_PORT = 80
 private const val HTTPS_PORT = 443
+
+/** So that a host behind many addresses is not tried one by one until the time is up. */
+private const val MAX_ADDRESSES_TRIED = 4
 
 /** Far more than a federation or status list URL needs, and far less than [SEND_BUFFER_BYTES]. */
 internal const val MAX_REQUEST_BYTES = 8 * 1024
