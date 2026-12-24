@@ -21,6 +21,7 @@ import com.nimbusds.jose.jwk.gen.ECKeyGenerator
 import dev.zilath.verifier.core.DisclosedClaims
 import dev.zilath.verifier.core.RejectionReason
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.AfterEach
@@ -35,9 +36,10 @@ import java.util.concurrent.TimeUnit
 
 /**
  * The conformance kit for a [TransactionStore]: properties 1 to 5 the flow relies on, as the
- * KDoc of [TransactionStore] numbers them, each checked against YOUR implementation. Not the
- * sixth, retention: whether a store keeps an entry until its expiry and removes it after is
- * observable only on the store's own clock, and is left to the store's own tests. Properties 2
+ * KDoc of [TransactionStore] numbers them, and that ids are compared exactly, each checked
+ * against YOUR implementation. Not the sixth, retention: whether a store keeps an entry until
+ * its expiry and removes it after is observable only on the store's own clock, and is left to
+ * the store's own tests. Nor the seventh, what a call that throws leaves behind. Properties 2
  * and 4 are checked within the one instance [newStore] returns: that they hold between two
  * nodes on the same backend is for the store's own tests too.
  *
@@ -104,6 +106,17 @@ abstract class TransactionStoreContractTest {
     }
 
     @Test
+    fun `ids that differ in case or by a trailing space are different ids`() {
+        val stored = sampleTransaction("tx-Exact")
+        store.put(stored)
+        for (other in listOf("tx-exact", "tx-Exact ").map(::TransactionId)) {
+            assertThat(store.get(other)).isNull()
+            assertThat(store.compareAndUpdate(other) { it.copy(state = TransactionState.PRESENTED) }).isNull()
+        }
+        assertThat(store.get(stored.id)).isEqualTo(stored)
+    }
+
+    @Test
     fun `put replaces the entry with the same id`() {
         val first = sampleTransaction("tx-replace")
         store.put(first)
@@ -151,6 +164,34 @@ abstract class TransactionStoreContractTest {
         assertThat(store.get(written.id)).isEqualTo(written)
         assertThat(store.compareAndUpdate(written.id) { it }).isEqualTo(written)
         assertThat(store.get(written.id)).isEqualTo(written)
+    }
+
+    @Test
+    fun `a transaction reads back in the state it was written in`() {
+        val rejections = RejectionReason.entries.map { FlowOutcome.Rejected(it) }
+        val outcomes =
+            listOf(
+                TransactionState.CREATED to null,
+                TransactionState.PRESENTED to null,
+                TransactionState.VERIFIED to FlowOutcome.Verified(DisclosedClaims(JsonObject(emptyMap()))),
+            ) + rejections.map { TransactionState.REJECTED to it }
+        outcomes.forEachIndexed { index, (state, outcome) ->
+            for (keyed in listOf(true, false)) {
+                val open = sampleTransaction("tx-state-$index-$keyed")
+                val written =
+                    open.copy(
+                        state = state,
+                        outcome = outcome,
+                        responseEncryptionKey = open.responseEncryptionKey.takeIf { keyed },
+                    )
+                store.put(written)
+                assertThat(store.get(written.id)).describedAs("put of %s", state).isEqualTo(written)
+                // And as the flow gets there: by an update of an open transaction.
+                store.put(open)
+                store.compareAndUpdate(open.id) { written }
+                assertThat(store.get(written.id)).describedAs("update to %s", state).isEqualTo(written)
+            }
+        }
     }
 
     @Test

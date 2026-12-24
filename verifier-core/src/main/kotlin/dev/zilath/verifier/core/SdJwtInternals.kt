@@ -203,7 +203,7 @@ internal fun statusReferenceOf(issuerClaims: JWTClaimsSet): StatusReference? {
     if (uri == null || index == null) {
         reject(RejectionReason.STATUS_CHECK_FAILED, "malformed status_list reference")
     }
-    // The fetcher is handed this URI, and the issuer chose it: SECURITY.md B1 promises the
+    // The fetcher is handed this URI, and the issuer chose it: SECURITY.md boundary 1 promises the
     // same shape rule as for federation URLs, which the fourth internal review found was
     // never applied here — file:, http: to a metadata address, userinfo and bare IPs all
     // reached the fetcher.

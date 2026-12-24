@@ -109,7 +109,13 @@ internal fun requireGenuineAnchorConfiguration(
 ) {
     checkValidityWindow(configuration, rules.clock.instant())
     requireAcceptedAlgorithm(configuration, "the trust anchor's entity configuration")
-    if (!verifiesWithAny(configuration.jwt, listOf(keyNamedBy(configuration, rules.anchor.federationKeys)))) {
+    val key =
+        keyNamedBy(
+            configuration,
+            rules.anchor.federationKeys,
+            otherwise = "the trust anchor's entity configuration is signed with a key that is not configured",
+        )
+    if (!verifiesWithAny(configuration.jwt, listOf(key))) {
         trustFail("the trust anchor's entity configuration does not verify with the configured keys")
     }
 }
@@ -147,16 +153,18 @@ internal fun requireGenuineIntermediateConfiguration(
  * trusted key used to be tried in turn, with no `kid` at all or with one naming a key the
  * set does not have. Harmless while every key in the set is attested by the superior, but a
  * rollover or historical-keys mechanism indexed by `kid` would have inherited the
- * ambiguity; now the statement is verified with the one key its `kid` names.
+ * ambiguity; now the statement is verified with the one key its `kid` names. When there is
+ * none, the failure is [otherwise].
  */
 internal fun keyNamedBy(
     statement: EntityStatement,
     trustedKeys: List<JWK>,
+    otherwise: String = "no trusted key matches an entity statement's kid",
 ): JWK {
     val kid =
         statement.jwt.header.keyID
             ?.takeIf { it.isNotEmpty() } ?: trustFail("an entity statement has no kid")
-    return trustedKeys.singleOrNull { it.keyID == kid } ?: trustFail("no trusted key matches an entity statement's kid")
+    return trustedKeys.singleOrNull { it.keyID == kid } ?: trustFail(otherwise)
 }
 
 /**
@@ -209,7 +217,7 @@ private fun checkLifetime(
  * ATT-004: `ACCEPTED_JWS_ALGORITHMS` in the core). [verifiesWithAny] refuses the others
  * anyway; this says so, where "does not verify" would send an operator looking for a forged
  * signature in a valid one. [what] names the statement by a position or a role, never by a
- * value read from the document, as every [TrustFailure] message must.
+ * value read from the document.
  */
 @OptIn(InternalZilathApi::class)
 internal fun requireAcceptedAlgorithm(

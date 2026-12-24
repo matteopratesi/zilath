@@ -66,6 +66,24 @@ internal fun plainResponseOf(body: DirectPostBody): JsonObject {
     }
 }
 
+/** The wallet's authorization error found inside a response, carried out of the pipeline. */
+internal class WalletErrorInResponse(
+    val outcome: FlowOutcome.WalletErrorAcknowledged,
+) : RuntimeException()
+
+/**
+ * Ends a response that is an authorization error and no presentation: a string `error` and no
+ * `vp_token`. A wallet may send it encrypted under `direct_post.jwt` (OpenID4VP 1.0 §8.3), and
+ * it is then kept and handed on as [walletErrorOf] does with one sent in clear.
+ */
+internal fun checkWalletError(payload: JsonObject) {
+    if ("vp_token" in payload) return
+
+    fun member(name: String) = (payload[name] as? JsonPrimitive)?.stringOrNull()
+    val error = member("error") ?: return
+    throw WalletErrorInResponse(walletErrorOf(error, member("error_description")))
+}
+
 /**
  * Extracts the presentation for the requested credential from `vp_token`: a compact SD-JWT, or
  * a base64url DeviceResponse.

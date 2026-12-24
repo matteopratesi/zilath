@@ -36,7 +36,10 @@ import com.nimbusds.jose.jwk.JWK
  */
 internal fun credentialKeysOf(issuerMetadata: Map<*, *>?): List<JWK> {
     val published = (issuerMetadata?.get("jwks") as? Map<*, *>)?.get("keys") as? List<*>
-    return jwksOf(mapOf("keys" to published.orEmpty().filter(::maySignCredentials))).ifEmpty {
+    // Without `key_ops`, read already: an operation JWK.parse does not know would drop the key,
+    // and RFC 7517 §4.3 lets an issuer name one.
+    val usable = published.orEmpty().filter(::maySignCredentials).map { (it as Map<*, *>) - "key_ops" }
+    return jwksOf(mapOf("keys" to usable)).ifEmpty {
         trustFail("the resolved metadata advertises no credential signing keys")
     }
 }

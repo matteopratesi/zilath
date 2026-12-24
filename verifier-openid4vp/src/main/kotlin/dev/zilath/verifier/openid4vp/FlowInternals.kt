@@ -178,6 +178,7 @@ internal fun buildRequestJwt(
     config.keys.requestSigningKey.x509CertChain
         ?.takeIf { it.isNotEmpty() }
         ?.let(headerBuilder::x509CertChain)
+    warnIfLeafNotValid(config.keys.requestSigningKey, now)
     // openid_federation client id scheme: the RP trust chain travels in the JAR header so
     // the wallet can validate the RP offline (spec v1.4.6, remote flow).
     config.federation

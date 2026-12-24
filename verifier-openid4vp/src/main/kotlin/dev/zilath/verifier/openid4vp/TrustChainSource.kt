@@ -18,10 +18,11 @@ package dev.zilath.verifier.openid4vp
 
 import com.nimbusds.jwt.SignedJWT
 import dev.zilath.verifier.core.InternalZilathApi
+import dev.zilath.verifier.core.NumericDateClaim
 import dev.zilath.verifier.core.mediaTypeMatches
+import dev.zilath.verifier.core.numericDateClaim
 import java.time.Duration
 import java.time.Instant
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Supplies the RP's current trust chain for the request object's `trust_chain` header —
@@ -43,25 +44,29 @@ fun interface TrustChainSource {
  * stood, so after a day every request object told the wallet to trust a chain that OpenID
  * Federation says not to use ("verify that exp has a value that is in the future"). Now a
  * chain whose earliest `exp` is less than [EXPIRY_MARGIN] away is left out — the wallet
- * then resolves the RP online — and the omission is logged once per chain.
+ * then resolves the RP online — and the omission is logged as [RepeatedWarnings] says.
  */
 internal fun trustChainHeaderFor(
     federation: RpFederationConfig,
     now: Instant,
 ): List<String>? {
+    val entityId = federation.entityId
     val chain =
         federation.trustChainSource?.let { source ->
             runCatching { source.currentTrustChain() }
-                .onFailure { warnOnce(emptyList(), "the trust chain source failed (${it.javaClass.name})") }
+                .onFailure { chainWarnings.warn(entityId, "the trust chain source failed (${it.javaClass.name})") }
                 .getOrNull()
         } ?: federation.trustChain
     if (chain.isEmpty()) return null
-    val expiresAt = runCatching { trustChainExpiryOf(chain, federation.entityId) }.getOrNull()
-    return when {
-        expiresAt == null -> null.also { warnOnce(chain, "the trust chain is not a valid chain for this RP") }
-        !now.plus(EXPIRY_MARGIN).isBefore(expiresAt) -> null.also { warnOnce(chain, "the trust chain has expired") }
-        else -> chain
-    }
+    val expiresAt = runCatching { trustChainExpiryOf(chain, entityId) }.getOrNull()
+    val problem =
+        when {
+            expiresAt == null -> "the trust chain is not a valid chain for this RP"
+            !now.plus(EXPIRY_MARGIN).isBefore(expiresAt) -> "the trust chain has expired"
+            else -> null
+        }
+    if (problem == null) chainWarnings.forget(entityId) else chainWarnings.warn(entityId, problem)
+    return chain.takeIf { problem == null }
 }
 
 /**
@@ -76,7 +81,7 @@ internal fun trustChainExpiryOf(
     chain: List<String>,
     entityId: String,
 ): Instant {
-    val statements =
+    val elements =
         chain.map { element ->
             val jwt =
                 requireNotNull(
@@ -85,10 +90,13 @@ internal fun trustChainExpiryOf(
             require(mediaTypeMatches(jwt.header.type?.toString(), RpEntityConfiguration.ENTITY_STATEMENT_TYP)) {
                 "a trust chain element is not an entity statement"
             }
-            requireNotNull(
-                runCatching { jwt.jwtClaimsSet }.getOrNull(),
-            ) { "a trust chain element has unreadable claims" }
+            val claims =
+                requireNotNull(
+                    runCatching { jwt.jwtClaimsSet }.getOrNull(),
+                ) { "a trust chain element has unreadable claims" }
+            jwt to claims
         }
+    val statements = elements.map { (_, claims) -> claims }
     val leaf = statements.first()
     require(leaf.issuer == entityId && leaf.subject == entityId) {
         "the trust chain must start with this RP's own entity configuration"
@@ -96,8 +104,17 @@ internal fun trustChainExpiryOf(
     statements.zipWithNext().forEach { (lower, upper) ->
         require(upper.subject == lower.issuer) { "the trust chain statements are not linked by iss and sub" }
     }
-    return statements.minOf { requireNotNull(it.expirationTime) { "a trust chain statement has no exp" }.toInstant() }
+    return elements.minOf { (jwt, _) ->
+        requireNotNull(numericDateOf(jwt, "exp")) { "a trust chain statement has no valid exp" }
+    }
 }
+
+/** The NumericDate [name] of [jwt] as its payload carries it, or null when absent or invalid. */
+@OptIn(InternalZilathApi::class)
+internal fun numericDateOf(
+    jwt: SignedJWT,
+    name: String,
+): Instant? = (numericDateClaim(jwt.payload.toJSONObject(), name) as? NumericDateClaim.At)?.instant
 
 /**
  * The same minute of clock tolerance the verifier grants issuers and statements: a chain
@@ -107,14 +124,5 @@ private val EXPIRY_MARGIN: Duration = Duration.ofMinutes(1)
 
 private val logger = System.getLogger(TrustChainSource::class.java.name)
 
-/** The chain last warned about, so an unusable chain is logged once, not per request object. */
-private val lastWarned = AtomicReference<List<String>?>()
-
-private fun warnOnce(
-    chain: List<String>,
-    message: String,
-) {
-    if (lastWarned.getAndSet(chain) != chain) {
-        logger.log(System.Logger.Level.WARNING, "$message: request objects are sent without trust_chain")
-    }
-}
+/** So that an unusable chain is logged once, not per request object. */
+private val chainWarnings = RepeatedWarnings(logger, "request objects are sent without trust_chain")

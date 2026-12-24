@@ -113,6 +113,7 @@ class OpenId4VpVerificationFlow(
         checkWalletResponseSize(body, config.maxWalletResponseLength)
         val payload = config.profile.decodeWalletResponse(body, config, transaction.responseEncryptionKey)
         checkState(payload, transaction)
+        checkWalletError(payload)
         checkEchoedNonce(payload, transaction)
         val compact =
             extractPresentation(payload, transaction.request.credentialQueryId, config.profile.acceptsBareVpToken)

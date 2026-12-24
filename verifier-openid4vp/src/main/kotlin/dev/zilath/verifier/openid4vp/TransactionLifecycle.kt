@@ -22,6 +22,7 @@ import dev.zilath.verifier.core.VerificationResult
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.locks.LockSupport
 
 /** What tells the transactions of one flow from those another flow keeps in the same store. */
 internal class TransactionKind(
@@ -59,6 +60,81 @@ private const val GENERATED_ID_LENGTH = (TRANSACTION_ID_BYTES * 4 + 2) / 3 + FLO
 
 private fun isBase64UrlChar(char: Char): Boolean =
     char in 'A'..'Z' || char in 'a'..'z' || char in '0'..'9' || char == '-' || char == '_'
+
+/**
+ * Whether [id] has a shape [TransactionLifecycle.open] generates or, without the digest, used
+ * to generate. An id comes from the URL of a request nobody has authenticated: one of any
+ * other shape is unknown, and no store is asked for it.
+ */
+private fun isMintedShape(id: TransactionId): Boolean {
+    val length = id.value.length
+    val minted = length == GENERATED_ID_LENGTH || length == GENERATED_ID_LENGTH - FLOW_DIGEST_LENGTH
+    return minted && id.value.all(::isBase64UrlChar)
+}
+
+/** A transaction no response has spent yet. One with an outcome has been answered. */
+private fun isOpen(transaction: Transaction): Boolean =
+    transaction.state == TransactionState.CREATED && transaction.outcome == null
+
+private const val RECORD_ATTEMPTS = 3
+
+private const val RECORD_RETRY_PAUSE_NANOS = 2_000_000L
+
+/**
+ * [call], made again when it throws, [RECORD_ATTEMPTS] times in all; what the last attempt
+ * throws is passed on. For the one write that must not be lost to a transient fault of the
+ * store. The pause is one an interrupt does not turn into a second failure.
+ */
+private fun <T> retried(call: () -> T): T {
+    repeat(RECORD_ATTEMPTS - 1) {
+        try {
+            return call()
+        } catch (ignored: Exception) {
+            LockSupport.parkNanos(RECORD_RETRY_PAUSE_NANOS)
+        }
+    }
+    return call()
+}
+
+/** What the flow records for [failure], thrown while a response was judged. */
+private fun outcomeOfFailure(
+    failure: Throwable,
+    logger: System.Logger,
+): FlowOutcome =
+    when (failure) {
+        is FlowRejection -> FlowOutcome.Rejected(failure.reason, failure.detail)
+        is WalletErrorInResponse -> failure.outcome
+        is MalformedWalletResponseException ->
+            FlowOutcome.Rejected(RejectionReason.MALFORMED, "the wallet response could not be decoded")
+        else -> {
+            // Application-supplied TrustEvaluator/StatusChecker beans may throw anything:
+            // the transaction must still reach a terminal state (its nonce is consumed),
+            // and internals must not leak towards the wallet.
+            // The class, never the message and never the stack trace: this failure
+            // can come from a TrustEvaluator or StatusChecker the integrator wrote,
+            // around data belonging to the person being verified. A crash is not a
+            // licence to print what it was holding.
+            logger.log(
+                System.Logger.Level.ERROR,
+                "verification pipeline failure (${failure.javaClass.name})",
+            )
+            FlowOutcome.Rejected(RejectionReason.INTERNAL_ERROR, "verification pipeline failure")
+        }
+    }
+
+/** Whether an outcome may still be recorded: the nonce is consumed and nothing has been. */
+private fun isRecordable(transaction: Transaction): Boolean =
+    transaction.state == TransactionState.PRESENTED && transaction.outcome == null
+
+/**
+ * Whether the call that put [codeHash] in its update is the one that recorded the outcome, from
+ * the value that update [replaced]: it was still recordable, or an earlier attempt had
+ * committed this call's own code before the store threw.
+ */
+private fun recordedByThisCall(
+    replaced: Transaction,
+    codeHash: String?,
+): Boolean = isRecordable(replaced) || codeHash != null && replaced.responseCodeHash == codeHash
 
 /**
  * The life of a transaction, from [open] to the last read of its outcome: the nonce that is
@@ -125,14 +201,14 @@ internal class TransactionLifecycle(
         txId: TransactionId,
         build: (Transaction, Instant) -> T,
     ): T? {
-        val transaction = store.get(txId)?.takeIf(::isOurs)
+        val transaction = store.takeIf { isMintedShape(txId) }?.get(txId)?.takeIf(::isOurs)
         // After the read, so that a store sweeping at its own later instant is not behind it.
         val now = clock.instant()
         return when {
             transaction == null -> null
             // Every call that finds the transaction expired redacts it: see Transaction.
             isOver(transaction, now) -> null.also { store.redactIfExpired(txId, now) }
-            transaction.state != TransactionState.CREATED -> null
+            !isOpen(transaction) -> null
             else -> build(transaction, now)
         }
     }
@@ -155,8 +231,9 @@ internal class TransactionLifecycle(
         // An expired transaction's nonce is not consumed: nothing may complete it any more.
         val before =
             store
-                .compareAndUpdate(txId) { current ->
-                    if (isOurs(current) && current.state == TransactionState.CREATED && !isOver(current, now)) {
+                .takeIf { isMintedShape(txId) }
+                ?.compareAndUpdate(txId) { current ->
+                    if (isOurs(current) && isOpen(current) && !isOver(current, now)) {
                         // The decryption key leaves the store with the nonce: this call decrypts
                         // with the copy it holds, and no later response could be accepted anyway.
                         current.copy(state = TransactionState.PRESENTED, responseEncryptionKey = null)
@@ -175,11 +252,12 @@ internal class TransactionLifecycle(
                 store.redactIfExpired(txId, now)
                 HandledResponse(walletError ?: FlowOutcome.Expired)
             }
-            // OpenID4VP §8.2: an authorization ERROR response is acknowledged, always. It
-            // grants nothing, so its state does not matter — and `record` refuses to clobber
-            // an outcome that was already reached.
+            // OpenID4VP §8.2: an authorization ERROR response sent in clear is always
+            // acknowledged; an encrypted one needs the key the first response took. It grants
+            // nothing, so its state does not matter — and `record` refuses to clobber an outcome
+            // that was already reached.
             walletError != null -> record(txId, before, walletError)
-            before.state != TransactionState.CREATED ->
+            !isOpen(before) ->
                 HandledResponse(FlowOutcome.Rejected(RejectionReason.REPLAY, "transaction nonce already consumed"))
             else -> record(txId, before, outcomeOf { verify(before) })
         }
@@ -190,7 +268,8 @@ internal class TransactionLifecycle(
         txId: TransactionId,
         pollToken: PollToken,
     ): FlowOutcome {
-        val found = store.get(txId)?.takeIf(::isOurs) ?: return FlowOutcome.Unknown
+        val found =
+            store.takeIf { isMintedShape(txId) }?.get(txId)?.takeIf(::isOurs) ?: return FlowOutcome.Unknown
         // Read after the store has answered, which may take long: what it found in time is not
         // handed out late.
         val now = clock.instant()
@@ -220,7 +299,7 @@ internal class TransactionLifecycle(
         txId: TransactionId,
         code: String,
     ): PollToken? {
-        if (code.isBlank()) return null
+        if (code.isBlank() || !isMintedShape(txId)) return null
         val now = clock.instant()
 
         // The code must belong to THIS transaction: presenting another transaction's code
@@ -257,11 +336,11 @@ internal class TransactionLifecycle(
 
     /**
      * Whether [transaction] is of this flow's [kind] and, when its id has the shape [open]
-     * generates, ends with this flow's digest. An id of any other shape is judged by its kind
-     * alone: a transaction opened before ids carried a digest is still served. Every path asks,
-     * and one that is not ours is left exactly as it is and answered as unknown: two flows may
-     * share a store, and neither may spend the nonce of the other's transactions, end them or
-     * read them, nor decide them under its own trust and status rules.
+     * generates, ends with this flow's digest. One whose id has the shorter, older shape is
+     * judged by its kind alone: a transaction opened before ids carried a digest is still
+     * served. Every path asks, and one that is not ours is left exactly as it is and answered as
+     * unknown: two flows may share a store, and neither may spend the nonce of the other's
+     * transactions, end them or read them, nor decide them under its own trust and status rules.
      */
     private fun isOurs(transaction: Transaction): Boolean {
         val id = transaction.id.value
@@ -281,31 +360,13 @@ internal class TransactionLifecycle(
                 is VerificationResult.Verified -> FlowOutcome.Verified(result.claims)
                 is VerificationResult.Rejected -> FlowOutcome.Rejected(result.reason, result.detail)
             }
-        }.getOrElse { failure ->
-            when (failure) {
-                is FlowRejection -> FlowOutcome.Rejected(failure.reason, failure.detail)
-                else -> {
-                    // Application-supplied TrustEvaluator/StatusChecker beans may throw anything:
-                    // the transaction must still reach a terminal state (its nonce is consumed),
-                    // and internals must not leak towards the wallet.
-                    // The class, never the message and never the stack trace: this failure
-                    // can come from a TrustEvaluator or StatusChecker the integrator wrote,
-                    // around data belonging to the person being verified. A crash is not a
-                    // licence to print what it was holding.
-                    logger.log(
-                        System.Logger.Level.ERROR,
-                        "verification pipeline failure (${failure.javaClass.name})",
-                    )
-                    FlowOutcome.Rejected(RejectionReason.INTERNAL_ERROR, "verification pipeline failure")
-                }
-            }
-        }
+        }.getOrElse { outcomeOfFailure(it, logger) }
 
     /**
      * Records [outcome] as the transaction's and returns what the wallet is answered: the
      * outcome, and its same-device redirect, if any.
      *
-     * Only the call that consumed the nonce ([before] was CREATED) records, once; a later
+     * Only the call that consumed the nonce ([before] was open) records, once; a later
      * error is acknowledged without touching anything. The response code is minted HERE, in
      * the same atomic update that records the outcome, and handed back from this call's own
      * values: nothing is read back through [TransactionStore.get], which on a store reading
@@ -319,8 +380,13 @@ internal class TransactionLifecycle(
      * there until something next read it. The same answer is owed when the store has removed
      * the expired entry in the meantime: there is nothing to record into, and no claim leaves.
      *
+     * An update the store throws from is tried again (see [retried]), by the time of the new
+     * attempt: the transaction may have expired since. The store may have committed it before
+     * throwing: an entry holding the hash of this call's own code was recorded by this call,
+     * which still hands the redirect back.
+     *
      * The clock is read again once the update has returned. The transaction may expire, and
-     * the store redact it, between the first reading and the update, which then writes the
+     * the store redact it, between the last reading and the update, which then writes the
      * outcome into an entry the store will not redact again: this call does it.
      */
     private fun record(
@@ -329,22 +395,25 @@ internal class TransactionLifecycle(
         outcome: FlowOutcome,
     ): HandledResponse {
         // A replayed response must not clobber the first, recorded outcome.
-        if (before.state != TransactionState.CREATED) return HandledResponse(outcome)
-        val now = clock.instant()
+        if (!isOpen(before)) return HandledResponse(outcome)
+        var now = Instant.MIN
         val code = responseCodeFor(before.mode, outcome)
+        val codeHash = code?.let(::secretHashOf)
         val state = if (outcome is FlowOutcome.Verified) TransactionState.VERIFIED else TransactionState.REJECTED
 
-        fun recordable(transaction: Transaction) =
-            transaction.state == TransactionState.PRESENTED && transaction.outcome == null
         val previous =
-            store.compareAndUpdate(txId) { current ->
-                when {
-                    !recordable(current) -> current
-                    current.isExpired(now) -> current.redactedForExpiry()
-                    else -> current.copy(state = state, outcome = outcome, responseCodeHash = code?.let(::secretHashOf))
+            retried {
+                val attempted = maxOf(now, clock.instant())
+                now = attempted
+                store.compareAndUpdate(txId) { current ->
+                    when {
+                        !isRecordable(current) -> current
+                        current.isExpired(attempted) -> current.redactedForExpiry()
+                        else -> current.copy(state = state, outcome = outcome, responseCodeHash = codeHash)
+                    }
                 }
             }
-        // Never before the first reading: if the clock was set back in between, what the update
+        // Never before an earlier reading: if the clock was set back in between, what an update
         // took for expired is expired here too.
         val afterwards = maxOf(now, clock.instant())
         return when {
@@ -352,7 +421,7 @@ internal class TransactionLifecycle(
                 store.redactIfExpired(txId, afterwards)
                 HandledResponse(answerAfterExpiry(outcome))
             }
-            previous == null || !recordable(previous) -> HandledResponse(outcome)
+            previous == null || !recordedByThisCall(previous, codeHash) -> HandledResponse(outcome)
             // The session id travels as the last path segment, the code as the query: the
             // callback can then reject an unknown session apart from an invalid code.
             else -> HandledResponse(outcome, code?.let { "$sameDeviceCallbackBase/${txId.value}?response_code=$it" })

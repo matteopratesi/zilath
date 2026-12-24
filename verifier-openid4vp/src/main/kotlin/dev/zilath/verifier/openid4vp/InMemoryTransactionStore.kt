@@ -22,6 +22,7 @@ import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.PriorityBlockingQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -45,6 +46,9 @@ import kotlin.concurrent.withLock
  * exists only while some store is open. [close] stops this store's sweep and drops what it
  * holds, and from then on [put] refuses; a store nobody closes stops being swept once it is
  * garbage.
+ *
+ * An entry the sweep fails on stays queued and is tried again at the next one. It does not stop
+ * the sweep of the others, nor [put] or [get]: these log the failure, once per store.
  *
  * Each [VerificationFlow.start] allocates an entry here, on behalf of whoever reaches the
  * page that calls it: at most [maxTransactions] are held (expired ones included, until
@@ -88,13 +92,16 @@ class InMemoryTransactionStore internal constructor(
      */
     private val admitting = ReentrantLock()
 
+    /** Whether a failed sweep has been logged: once, not at every [put] and [get]. */
+    private val sweepFailureLogged = AtomicBoolean()
+
     /** Set by [close], read and written under [admitting]. */
     private var closed = false
 
     private val backgroundSweep: AutoCloseable = WeakSweep(this).let { it.start(scheduler) }
 
     override fun put(transaction: Transaction) {
-        sweepExpired()
+        sweepForCaller()
         // One check and insert at a time: concurrent starts could otherwise all pass the check
         // together and take the store past its bound.
         admitting.withLock {
@@ -108,7 +115,7 @@ class InMemoryTransactionStore internal constructor(
     }
 
     override fun get(id: TransactionId): Transaction? {
-        sweepExpired()
+        sweepForCaller()
         return transactions[id]
     }
 
@@ -149,8 +156,24 @@ class InMemoryTransactionStore internal constructor(
     internal val size: Int get() = transactions.size
 
     /**
+     * The sweep on behalf of [put] and [get], whose caller asked about another transaction:
+     * an entry the sweep fails on must not fail that call. An [Error] still does.
+     */
+    @Suppress("TooGenericExceptionCaught") // whatever an entry throws, the caller's call goes on
+    private fun sweepForCaller() {
+        try {
+            sweepExpired()
+        } catch (failure: Exception) {
+            if (sweepFailureLogged.compareAndSet(false, true)) {
+                logger.log(System.Logger.Level.ERROR, "transaction sweep failed (${failure.javaClass.name})")
+            }
+        }
+    }
+
+    /**
      * Redacts what has expired and removes what is due. One sweeper at a time; the others
-     * go on without waiting.
+     * go on without waiting. What entries threw is thrown once every due one has been tried:
+     * the first failure, the others suppressed in it.
      */
     internal fun sweepExpired() {
         if (!sweeping.tryLock()) return
@@ -160,26 +183,54 @@ class InMemoryTransactionStore internal constructor(
             // go, by the flow's own rule: an expired entry that nobody reads — an abandoned
             // transaction, a checkout that stopped polling — no longer keeps them for the
             // minute of retention.
-            drainDue(
-                redactions,
-                now,
-            ) { current -> if (current.isExpired(now)) current.redactedForExpiry() else current }
+            var failure =
+                drainDue(redactions, now, null) { current ->
+                    if (current.isExpired(now)) current.redactedForExpiry() else current
+                }
             // The entry may have been replaced since: remove it only if IT is due.
-            drainDue(removals, now) { current -> current.takeUnless { removalTimeOf(it).isBefore(now) } }
+            failure =
+                drainDue(removals, now, failure) { current ->
+                    current.takeUnless { removalTimeOf(it).isBefore(now) }
+                }
+            failure?.let { throw it }
         } finally {
             sweeping.unlock()
         }
     }
 
+    /**
+     * Applies [change] to every entry of [queue] due at [now]. One it fails on is set aside, so
+     * that it does not hold back those behind it, and queued again at the end. Returns
+     * [earlier], or else the first exception, with the later ones suppressed in it. An [Error]
+     * goes straight out, with its entry queued again.
+     */
     private fun drainDue(
         queue: PriorityBlockingQueue<Due>,
         now: Instant,
+        earlier: Exception?,
         change: (Transaction) -> Transaction?,
-    ) {
-        while (queue.peek()?.at?.isBefore(now) == true) {
-            val due = queue.poll()
-            transactions.computeIfPresent(due.id) { _, current -> change(current) }
+    ): Exception? {
+        var first = earlier
+        // Linked through the entries themselves: nothing to allocate with the heap full.
+        var setAside: Due? = null
+        try {
+            while (queue.peek()?.at?.isBefore(now) == true) {
+                // Emptied by close() since the look above: nothing is left to do.
+                val due = queue.poll() ?: break
+                // Set aside before it is tried: polled and not applied, it would be forgotten.
+                due.nextSetAside = setAside
+                setAside = due
+                val failure = transactions.failureOfChanging(due.id, change)
+                if (failure == null) setAside = due.nextSetAside else first = joined(first, failure)
+            }
+        } finally {
+            while (setAside != null) {
+                val due: Due = setAside
+                setAside = due.nextSetAside
+                queue.add(due)
+            }
         }
+        return first
     }
 
     private fun schedule(transaction: Transaction) {
@@ -192,7 +243,10 @@ class InMemoryTransactionStore internal constructor(
     private class Due(
         val at: Instant,
         val id: TransactionId,
-    )
+    ) {
+        /** The next entry a running sweep has set aside; only the sweeper touches it. */
+        var nextSetAside: Due? = null
+    }
 
     /**
      * The background sweep holds its store WEAKLY: a store nobody closed does not stay
@@ -229,7 +283,32 @@ class InMemoryTransactionStore internal constructor(
         const val DEFAULT_MAX_TRANSACTIONS: Int = 10_000
 
         private const val INITIAL_QUEUE_CAPACITY = 64
+
+        private val logger = System.getLogger(InMemoryTransactionStore::class.java.name)
     }
+}
+
+/** Applies [change] to the entry [id], if there is one; what it threw, or null. */
+@Suppress("TooGenericExceptionCaught") // whatever one entry throws, the others are still swept
+private fun ConcurrentHashMap<TransactionId, Transaction>.failureOfChanging(
+    id: TransactionId,
+    change: (Transaction) -> Transaction?,
+): Exception? =
+    try {
+        computeIfPresent(id) { _, current -> change(current) }
+        null
+    } catch (failure: Exception) {
+        failure
+    }
+
+/** [next] suppressed in [first], or in its place when there is none. */
+private fun joined(
+    first: Exception?,
+    next: Exception,
+): Exception {
+    // The JVM may throw one instance twice, which cannot suppress itself.
+    if (first != null && first !== next) first.addSuppressed(next)
+    return first ?: next
 }
 
 /** Thrown by a store that refuses a new transaction because it is full. */

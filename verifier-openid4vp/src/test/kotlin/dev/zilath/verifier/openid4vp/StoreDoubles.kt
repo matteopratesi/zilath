@@ -181,3 +181,56 @@ class RemovedDuringUpdateStore(
         return null
     }
 }
+
+/**
+ * A conforming store that meets a transient fault: once armed with [failures], that many
+ * updates of a transaction whose nonce is already consumed throw, before committing or, with
+ * [commitBeforeFailing], after.
+ */
+class FailingRecordStore(
+    private val delegate: TransactionStore,
+) : TransactionStore by delegate {
+    var failures = 0
+    var commitBeforeFailing = false
+
+    var recordingAttempts = 0
+        private set
+
+    override fun compareAndUpdate(
+        id: TransactionId,
+        update: (Transaction) -> Transaction,
+    ): Transaction? {
+        if (delegate.get(id)?.state == TransactionState.CREATED) return delegate.compareAndUpdate(id, update)
+        recordingAttempts++
+        if (failures == 0) return delegate.compareAndUpdate(id, update)
+        failures--
+        if (commitBeforeFailing) delegate.compareAndUpdate(id, update)
+        error(FAILURE)
+    }
+
+    companion object {
+        const val FAILURE = "the store is unreachable"
+    }
+}
+
+/** Keeps every field but the final states, which it reads back as CREATED: lossless it is not. */
+class ForgetfulStateTransactionStore : TransactionStore {
+    private val delegate = RetainingTransactionStore()
+
+    private fun forgetful(transaction: Transaction?): Transaction? =
+        transaction?.let {
+            val final = it.state == TransactionState.VERIFIED || it.state == TransactionState.REJECTED
+            if (final) it.copy(state = TransactionState.CREATED) else it
+        }
+
+    override fun put(transaction: Transaction) = delegate.put(transaction)
+
+    override fun get(id: TransactionId): Transaction? = forgetful(delegate.get(id))
+
+    override fun compareAndUpdate(
+        id: TransactionId,
+        update: (Transaction) -> Transaction,
+    ): Transaction? = forgetful(delegate.compareAndUpdate(id) { update(checkNotNull(forgetful(it))) })
+
+    override fun remove(id: TransactionId) = delegate.remove(id)
+}

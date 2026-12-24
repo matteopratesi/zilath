@@ -146,9 +146,12 @@ for m in $EXPECTED_MODULES; do
         case "$metadata" in *"$component"*) ;; *) note "$m-$VERSION.module describes another module" ;; esac
         for suffix in .jar -sources.jar; do
             [ -f "$base$suffix" ] || continue
-            sha256=$(digest_of sha256 "$base$suffix")
+            # The entry of this very file: the module's other jar is described there as well.
+            name="$m-$VERSION$suffix"
+            size=$(wc -c < "$base$suffix" | tr -d '[:space:]')
+            sha512=$(digest_of sha512 "$base$suffix")
             case "$metadata" in
-                *"\"sha256\":\"$sha256\""*) ;;
+                *"\"name\":\"$name\",\"url\":\"$name\",\"size\":$size,\"sha512\":\"$sha512\""*) ;;
                 *) note "$m-$VERSION$suffix is not the file $m-$VERSION.module describes" ;;
             esac
         done

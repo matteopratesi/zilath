@@ -312,10 +312,10 @@ class AgeVerificationFlowTest {
         val query =
             PresentationRequest.forDocType(
                 "eu.europa.ec.av.1",
-                listOf("eu.europa.ec.av.1" to "age_over_18"),
-                "proof of age",
+                listOf("eu.europa.ec.av.1" to "age over 18"),
+                "proof_of_age",
             )
-        assertThat(flow.start(query).qrPayload).contains("proof%20of%20age").doesNotContain("+")
+        assertThat(flow.start(query).qrPayload).contains("age%20over%2018").doesNotContain("+")
     }
 
     @Test

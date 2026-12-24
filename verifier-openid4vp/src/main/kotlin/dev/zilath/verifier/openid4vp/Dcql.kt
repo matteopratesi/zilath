@@ -62,6 +62,10 @@ internal fun credentialQueryOf(
     require((query["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content == credentialQueryId) {
         "dcql_query has no credential with id $credentialQueryId"
     }
+    require(DCQL_ID.matches(credentialQueryId)) {
+        "dcql_query credential query id must be letters, digits, underscores and hyphens"
+    }
+    requireDefinedMembers(dcqlQuery, query)
     val multiple = query["multiple"]
     require(multiple == null || multiple.isJsonBoolean(false)) {
         "dcql_query multiple presentations are not supported: only one presentation is verified"
@@ -147,7 +151,7 @@ private fun requestedClaimOf(element: JsonElement): RequestedClaim {
     val id =
         claim["id"]?.let { value ->
             val text = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
-            require(text != null && CLAIM_ID.matches(text)) { "dcql_query claim id is not a valid identifier" }
+            require(text != null && DCQL_ID.matches(text)) { "dcql_query claim id is not a valid identifier" }
             text
         }
     val values =
@@ -207,5 +211,5 @@ private fun claimSetsOf(element: JsonElement): List<List<String>> {
     }
 }
 
-/** §6.3: "alphanumeric, underscore (_), or hyphen (-) characters". */
-private val CLAIM_ID = Regex("[A-Za-z0-9_-]+")
+/** §6.1 and §6.3, for both ids: "alphanumeric, underscore (_), or hyphen (-) characters". */
+private val DCQL_ID = Regex("[A-Za-z0-9_-]+")

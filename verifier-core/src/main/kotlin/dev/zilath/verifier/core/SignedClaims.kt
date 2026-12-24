@@ -89,11 +89,21 @@ internal class SignedClaims(
         return root.total(depths)
     }
 
+    /** Whether one digest stands in two places, in the payload or in what the disclosures hold. */
+    fun repeatsADigest(): Boolean {
+        val seen = mutableSetOf<String>()
+        val disclosed = disclosures.values.map { shapeOf(it.value, inArray = it.name == null) }
+        return (disclosed + shapeOf(payload, inArray = false))
+            .flatMap { it.references }
+            .any { !seen.add(it.digest) }
+    }
+
     /**
      * The objects and arrays of the recreated credential that hold, in their signed form, a
      * digest no disclosure matched: a member or element the holder withheld, or a decoy, which
      * cannot be told apart. Paths are those of the recreated claims, where an array has lost
-     * the elements withheld from it. To be called on a credential the disclosures apply to.
+     * the elements withheld from it. To be called on a credential the disclosures apply to, and
+     * in which no digest stands twice: what a digest discloses is walked wherever it stands.
      */
     fun withheldContainers(): Set<ConcretePath> {
         val withheld = mutableSetOf<ConcretePath>()
@@ -197,19 +207,16 @@ internal class SignedClaims(
             is JsonArray -> element.map { Node(it, level, inArray = true) }
             is JsonPrimitive -> emptyList()
         }
-
-    private fun digestsOf(element: JsonObject): List<String> =
-        (element[SD] as? JsonArray).orEmpty().mapNotNull(::stringOf)
-
-    /** RFC 9901 §4.2.4.2: an array element behind a disclosure is `{"...": digest}` and nothing else. */
-    private fun placeholderDigestOf(element: JsonElement): String? =
-        (element as? JsonObject)?.takeIf { it.size == 1 }?.get(PLACEHOLDER)?.let(::stringOf)
-
-    private companion object {
-        private const val SD = "_sd"
-        private const val PLACEHOLDER = "..."
-    }
 }
+
+private const val SD = "_sd"
+private const val PLACEHOLDER = "..."
+
+private fun digestsOf(element: JsonObject): List<String> = (element[SD] as? JsonArray).orEmpty().mapNotNull(::stringOf)
+
+/** RFC 9901 §4.2.4.2: an array element behind a disclosure is `{"...": digest}` and nothing else. */
+private fun placeholderDigestOf(element: JsonElement): String? =
+    (element as? JsonObject)?.takeIf { it.size == 1 }?.get(PLACEHOLDER)?.let(::stringOf)
 
 private fun stringOf(element: JsonElement): String? = (element as? JsonPrimitive)?.takeIf { it.isString }?.content
 

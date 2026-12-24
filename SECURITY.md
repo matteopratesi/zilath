@@ -73,32 +73,35 @@ and does not do, so that nobody copies it for more than it is:
 ## Boundaries the library does not defend
 
 Stated up front, because a boundary you did not know about is the one that gets you. These
-are not bugs; a report about them will be closed with a pointer here.
+are not bugs; a report about them will be closed with a pointer here. This page describes the
+`main` branch: what the last release does otherwise is under `[Unreleased]` in the
+[changelog](CHANGELOG.md).
 
 1. **Network destinations belong to your fetcher.** `FederationFetcher` and
    `StatusListFetcher` receive URLs derived from attacker-influenced content: entity
    identifiers and fetch endpoints read from federation documents not yet verified, and the
    status list URI a credential's issuer chose. The library holds both to one *shape* rule
    before either fetcher sees them — https with a hostname, no userinfo, no fragment, no IP
-   literal or all-numeric host except loopback, plain http only to the loopback names —
-   and a credential whose status list URI breaks it is rejected (`STATUS_CHECK_FAILED`)
-   without a fetch. But that rule never resolves names, so it cannot tell a legitimate
-   host from one pointing into your network, nor from a name that some resolvers read as an
-   address (`0x7f000001`). The rest of the boundary is the fetcher's: `HttpDocumentFetcher`
-   (a `StatusListFetcher`) and `HttpFederationFetcher` hold it — every address the host
+   literal or all-numeric host except loopback, plain http only to the loopback names — and
+   a credential whose status list URI breaks it is rejected (`STATUS_CHECK_FAILED`) without
+   a fetch. But that rule never resolves names, so it cannot tell a legitimate host from one
+   pointing into your network, nor from a name that some resolvers read as an address
+   (`0x7f000001`). The rest of the boundary is the fetcher's: `HttpDocumentFetcher` (a
+   `StatusListFetcher`) and `HttpFederationFetcher` hold it — every address the host
    resolves to must be globally routable, and the connection goes to one of those addresses
    and to no other, so a resolver that changes its answer after the check (DNS rebinding)
-   has nothing to change; no redirect is followed; connect time, the whole fetch with its
-   name lookup, and response size are bounded — or write one of your own that does. They
-   use none of the JVM's proxy settings: a deployment that must reach the internet through
-   a proxy needs a fetcher of its own, and then the proxy's rules are the boundary.
-   A lookup cannot be stopped, so a fetcher runs at most 16 at a time for names that come from
-   documents nobody has verified; the hosts of the trust anchor have room of their own, and so
-   have those of chains that validated, the last 64, for as long as the chain they were on is
-   valid. While strangers' names hold the 16, any other issuer is refused, never trusted on the
-   chain it carries: one never seen, or not seen for longer than its chain lasts. A fetcher that
-   wraps `HttpFederationFetcher` gets no such room, and the status lists should have an
-   `HttpDocumentFetcher` of their own.
+   has nothing to change; at most 4 of those addresses are tried, and none after a refused
+   certificate; no redirect is followed; connect time, the whole fetch with its name lookup,
+   and response size, before and after a gzip one is inflated, are bounded — or write one of
+   your own that does. They use none of the JVM's proxy settings: a deployment that must
+   reach the internet through a proxy needs a fetcher of its own, and then the proxy's rules
+   are the boundary. A lookup cannot be stopped, so a fetcher runs at most 16 at a time for
+   names that come from documents nobody has verified; the hosts of the trust anchor have
+   room of their own, and so have those of chains that validated, the last 64, for as long
+   as the chain they were on is valid. While strangers' names hold the 16, any other issuer
+   is refused, never trusted on the chain it carries: one never seen, or not seen for longer
+   than its chain lasts. A fetcher that wraps `HttpFederationFetcher` gets no such room, and
+   the status lists should have an `HttpDocumentFetcher` of their own.
 2. **Transaction identifiers are public; poll tokens are not.** A transaction id is in the
    QR code, in `state`, in the request and response URIs and in the same-device link:
    anyone who sees the checkout's screen has it. It authorises posting to the OpenID4VP
@@ -118,14 +121,19 @@ are not bugs; a report about them will be closed with a pointer here.
    not shared across nodes, and by default it holds at most 10,000 transactions: `start()`
    allocates one for whoever reaches the page that calls it, so rate-limit that page or bind
    it to a session. A response to a transaction can cost outbound fetches too: with
-   `FederationTrustEvaluator`, the documents of a trust chain, fetched before the issuer's
-   signature is checked, and, for a presentation that passes the checks before it, a status
-   list; the library caches neither. A clustered deployment needs its own `TransactionStore` — the starter
-   uses the application's bean when there is one — with the properties listed in that
-   interface's documentation. Give a store one flow of each kind: two flows with the same
-   client id and response URI base are not told apart, and either completes the other's
-   transactions under its own trust and status rules. The digest that ends a transaction id
-   is made of public values and authenticates nothing.
+   `FederationTrustEvaluator`, the documents of a trust chain, up to 12 with the default
+   settings, fetched before the issuer's signature is checked and some of them from hosts
+   the sender names, and, for a presentation that passes the checks before it, a status
+   list. That is one more reason to limit the page that starts transactions. The library
+   caches no status list, and a trusted issuer only if you set `decisionCacheTime`, which
+   does nothing for the issuers a stranger makes up. A clustered deployment needs its own
+   `TransactionStore` — the starter uses the application's bean when there is one — with the
+   properties listed in that interface's documentation. The ids it is asked for come from
+   the URL of requests nobody has authenticated; only those of the shape the flows generate
+   reach it. Give a store one flow of each kind: two flows with the same client id and
+   response URI base are not told apart, and either completes the other's transactions under
+   its own trust and status rules. The digest that ends a transaction id is made of public
+   values and authenticates nothing.
 4. **Trust anchors are yours to configure.** The library verifies chains against the anchor
    keys you give it, and never updates them from what the anchor publishes: when the anchor
    announces a new key, add it beside the old one before the anchor starts signing with it,
@@ -133,34 +141,38 @@ are not bugs; a report about them will be closed with a pointer here.
    anchor is refused. It has no opinion about which federation deserves that trust. Within
    the federation, an issuer is trusted for the credential types its metadata lists in
    `credential_configurations_supported`, after its superiors' `metadata_policy`. Trust
-   marks are not checked, so a member in any role that lists a type in its own
-   configuration is trusted for it, unless a superior's policy removes it. A superior's
-   metadata, policy or withdrawal binds an entity only on chains through that superior's
-   statement: another member allowed to have subordinates can vouch for the same entity,
-   unless the anchor's `max_path_length` or `allowed_entity_types` on every member prevents
-   it (where all your issuers sit directly under the anchor, `maxChainLength = 2` does too).
-   A `trust_chain` carried by a credential is refreshed online, so that a statement the
-   superior has withdrawn counts as a revocation. With `offlineFallback = true`, and only when
-   the federation could not be reached, each superior on the carried chain is asked, and the
-   carried copy stands in for one that does not answer: a withdrawal is missed for as long as
-   the superior that withdrew it cannot be reached. Only a 404 or a 410 says that a document is
-   withdrawn: any other status counts as no answer. The issuer's own configuration is taken
-   from the credential too, up to its `exp` (a year away for the production issuer), so a
-   credential key the issuer has rotated out counts while its host is down. Once that host has
-   answered in a chain that validated, the evaluator uses what it served instead, until that
-   expires; this memory belongs to the evaluator, holds 64 issuers and starts empty, so keep
-   one for the life of the application. A warning in the log names the entities that did not
-   answer. An interrupt or a spent `maxEvaluationTime` is not an outage: the issuer is
-   untrusted. Nor is a refused lookup: another superior is tried, never the carried chain.
-   After an issuer changes its federation key, an outage of both it and its superior leaves its
-   earlier credentials untrusted until the superior answers. With `offlineFallback`,
-   `maxEvaluationTime` must leave room for the time the documents that arrive take, and for one
-   timeout of the fetcher for each that does not, those of the other superiors listed along the
-   chain included; two entities on one host count twice. With the fetcher's default timeout, the
-   default covers an issuer under one intermediate with no other superior, when the documents
-   that arrive take less than ten seconds in all. More time does not raise the limit of 12
-   fetches, or of one walk of `maxChainLength` when that takes more: an evaluation that needs
-   others leaves the issuer untrusted.
+   marks are not checked, so a member in any role that lists a type in its own configuration
+   is trusted for it, unless a superior's policy removes it. A superior's metadata, policy
+   or withdrawal binds an entity only on chains through that superior's statement: another
+   member allowed to have subordinates can vouch for the same entity, unless the anchor's
+   `max_path_length` or `allowed_entity_types` on every member prevents it (where all your
+   issuers sit directly under the anchor, `maxChainLength = 2` does too). A `trust_chain`
+   carried by a credential is refreshed online, so that a statement the superior has
+   withdrawn counts as a revocation. With `offlineFallback = true`, and only when the
+   federation could not be reached, each superior on the carried chain is asked, and the
+   carried copy stands in for one that does not answer: a withdrawal is missed for as long
+   as the superior that withdrew it cannot be reached. Only a 404 or a 410 says that a
+   document is withdrawn: any other status counts as no answer, the 429 of a federation that
+   throttles you included, and the responses of strangers can bring you to that. A
+   `decisionCacheTime` keeps the issuers trusted in the last minutes verified without a
+   fetch; it is off by default, since a withdrawal is then heard later by as much, 15
+   minutes at most. The issuer's own configuration is taken from the credential too, up to
+   its `exp` (a year away for the production issuer), so a credential key the issuer has
+   rotated out counts while its host is down. Once that host has answered in a chain that
+   validated, the evaluator uses what it served instead, until that expires; this memory
+   belongs to the evaluator, holds 64 issuers and starts empty, so keep one for the life of
+   the application. A warning in the log names the entities that did not answer. An
+   interrupt or a spent `maxEvaluationTime` is not an outage: the issuer is untrusted. Nor
+   is a refused lookup: another superior is tried, never the carried chain. After an issuer
+   changes its federation key, an outage of both it and its superior leaves its earlier
+   credentials untrusted until the superior answers. With `offlineFallback`,
+   `maxEvaluationTime` must leave room for the time the documents that arrive take, and for
+   one timeout of the fetcher for each that does not, those of the other superiors listed
+   along the chain included; two entities on one host count twice. With the fetcher's
+   default timeout, the default covers an issuer under one intermediate with no other
+   superior, when the documents that arrive take less than ten seconds in all. More time
+   does not raise the limit of 12 fetches, or of one walk of `maxChainLength` when that
+   takes more: an evaluation that needs others leaves the issuer untrusted.
 5. **An age verification is about whoever answered, who may not be your customer.** First, what
    it says of them is in the claim and not in the outcome: `Verified` means that the document
    is genuine and answers this request, `age_over_18` may be `false`, and the application must let
@@ -175,12 +187,16 @@ are not bugs; a report about them will be closed with a pointer here.
 6. **X.509 issuer trust is the list you configure, and nothing on it is checked for
    revocation.** `X509TrustEvaluator` asks no CRL and no OCSP responder: to stop trusting a
    signer, take it off the list. A CA on the list vouches for everyone it certifies, a web
-   server included, since the library does not look at the extended key usage: AltID's test
-   certificate names none of a document signer. Where an issuer's CA marks its document
+   server included, since the library does not look at the extended key usage, not even at a
+   critical one that names another purpose: AltID's test certificate names none of a document
+   signer. An entry on the list only adds trust, it never takes any away: one for a signer whose CA
+   is listed too does not limit that signer, neither with fewer document types nor with none, and
+   the one way to exclude it is to remove the CA. Where an issuer's CA marks its document
    signers (for an mDL, `1.0.18013.5.1.2`), a `TrustEvaluator` of your own can require it.
    Where the signer's certificate comes from a public CA, as AltID's production one does, put
    the signer's own certificate on the list. Keep a test environment's certificate off a
    production list: with it, whoever can get an attestation from that environment passes.
+   `X509TrustEvaluator` answers for an mdoc only: every SD-JWT VC given to it is untrusted.
    `verifier-mdoc` checks no status of the document either: one that carries a `status` is
    rejected.
 7. **An mdoc is held to the instant of your clock.** There is no tolerance: a server whose clock
@@ -191,7 +207,6 @@ are not bugs; a report about them will be closed with a pointer here.
    transaction can write that line. Set `org.multipaz.util.Logger.logPrinter` to send it elsewhere,
    and never set the `MULTIPAZ_DEBUG` environment variable in production: with it, the malformed
    item is logged as well.
-
 9. **What reads a request before the starter's controllers logs it as it decides.** The two POST
    endpoints keep a form the container cannot decode out of the log. A filter of the application
    that reads the parameters first meets the container's exception, which quotes the raw value.
@@ -232,6 +247,14 @@ verified from one end to the other against the production federation documents a
   Such a card is rejected (`MALFORMED`, "issuer JWT header exceeds the parser limit"). The
   test's card carries no chain, which is resolved online.
 
+**The production anchor decides more than which issuers it lists.** Its statement about the
+disability card issuer lasts 24 hours exactly, the longest `FederationTrustEvaluator` accepts by
+default, with a minute of tolerance: were it to last longer, that issuer would be refused until you
+raise `maxStatementLifetime`. And its `metadata_policy` is applied to every section of metadata an
+issuer publishes, its other roles included: a section that breaks the policy leaves the issuer
+untrusted, even one that has nothing to do with credentials. The `detail` names the entity type
+and the parameter.
+
 **An issuer that changes its key turns its earlier cards away.** A credential, or a status list
 token, verifies only with a key in the issuer's current resolved `jwks`: historical keys are not
 read, so once the issuer drops a key, every card signed under it is refused.
@@ -259,7 +282,7 @@ was a trial by hand, which no test repeats. None of this shows:
 
 ## Cryptographic review
 
-The cryptography and trust chain have had four internal reviews, all by the maintainer.
+The cryptography and trust chain have had five internal reviews, none of them independent.
 After the first three every finding that concerned the library modules was fixed and is
 covered by tests here; the two exceptions are named where they occur, and the design limits
 deliberately left open are listed in `docs/privacy-by-design.md`:
@@ -312,12 +335,19 @@ the real federation rather than against fixtures written by the same hands as th
   applies: the boundaries and the section on production readiness above, and the known
   limits in `docs/privacy-by-design.md`.
 
-The reports themselves are working notes and are not published. **None of the four was
-independent**: the same person wrote the code and audited it, which catches slips and
-cannot catch blind spots.
+The fifth, on 2026-12-23, read the code of 0.6.0 before its release, `verifier-mdoc` and
+`AgeVerificationFlow` included, which no review had covered. In the default configuration no forged,
+replayed or borrowed credential came out as `Verified`: shown from one end to the other for
+IT-Wallet credentials, with the starter, the federation and the status lists connected, and piece by
+piece for age verification. Over a hundred findings were confirmed, three of them high, all in the
+document fetcher: a stranger could keep verifications from completing, or burn CPU. The high and the
+medium ones are fixed in 0.6.0, the low ones there or in the version after it; what was left as it
+is, is stated where it applies, here, in `docs/privacy-by-design.md` or in
+`docs/note-divergenze.md`.
 
-`verifier-mdoc` and `AgeVerificationFlow` came after the fourth review, and none of the four
-covers them.
+The reports themselves are working notes and are not published. **None of the five was
+independent**: the code and its reviews come from the same hands, which catches slips and
+cannot catch blind spots.
 
 **There has been no external review.** Until there is, treat this library as promising
 rather than proven, and say so to anyone who asks. If you are in a position to perform one,

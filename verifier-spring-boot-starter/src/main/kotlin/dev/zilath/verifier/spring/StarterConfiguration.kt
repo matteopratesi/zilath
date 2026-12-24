@@ -59,14 +59,7 @@ internal fun relyingPartyConfigurationOf(
     }
     return RelyingPartyConfiguration(
         clientId = properties.clientId,
-        endpoints =
-            RpEndpoints(
-                properties.requestUriBase,
-                properties.responseUriBase,
-                properties.sameDeviceCallbackBase.ifBlank { null },
-                // The starter's controller serves the request object by POST as well.
-                requestUriMethodPost = true,
-            ),
+        endpoints = endpointsOf(properties),
         keys =
             RpKeys(
                 requestSigningKey = ECKey.parse(properties.requestSigningKeyJwk),
@@ -80,6 +73,27 @@ internal fun relyingPartyConfigurationOf(
         federation = federationOf(properties.federation, trustChainSource, trustMarkSource),
         maxWalletResponseLength = properties.maxWalletResponseLength,
     )
+}
+
+private fun endpointsOf(properties: OpenId4VpProperties): RpEndpoints {
+    require(properties.clientId.isNotBlank()) { "zilath.openid4vp.client-id is required, and is blank" }
+    require(properties.requestUriBase.isNotBlank()) { "zilath.openid4vp.request-uri-base is required" }
+    require(properties.responseUriBase.isNotBlank()) { "zilath.openid4vp.response-uri-base is required" }
+    return try {
+        RpEndpoints(
+            properties.requestUriBase,
+            properties.responseUriBase,
+            properties.sameDeviceCallbackBase.ifBlank { null },
+            // The starter's controller serves the request object by POST as well.
+            requestUriMethodPost = true,
+        )
+    } catch (invalid: IllegalArgumentException) {
+        // The library's message names its parameter; here it gains the properties it comes from.
+        throw IllegalArgumentException(
+            "zilath.openid4vp (request-uri-base, response-uri-base, same-device-callback-base): ${invalid.message}",
+            invalid,
+        )
+    }
 }
 
 /**
@@ -122,6 +136,9 @@ private fun federationOf(
             trustChainSource = trustChainSource,
             trustMarks = federation.trustMarks.map { RpTrustMark(it.type, it.jwt) },
             trustMarkSource = trustMarkSource,
+            policyUri = federation.policyUri.ifBlank { null },
+            logoUri = federation.logoUri.ifBlank { null },
+            tosUri = federation.tosUri.ifBlank { null },
         )
     } catch (invalid: IllegalArgumentException) {
         // The library's message says what is wrong; here it gains the properties it is about.

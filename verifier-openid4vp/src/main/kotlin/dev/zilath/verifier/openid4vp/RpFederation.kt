@@ -22,6 +22,7 @@ import com.nimbusds.jose.JWSHeader
 import com.nimbusds.jose.crypto.ECDSASigner
 import com.nimbusds.jose.jwk.Curve
 import com.nimbusds.jose.jwk.ECKey
+import com.nimbusds.jose.jwk.KeyOperation
 import com.nimbusds.jose.jwk.KeyUse
 import com.nimbusds.jwt.JWTClaimsSet
 import com.nimbusds.jwt.SignedJWT
@@ -68,6 +69,7 @@ data class RpFederationConfig(
      * instead.
      */
     val trustChain: List<String> = emptyList(),
+    /** How long each entity configuration is valid: positive, at most [MAX_STATEMENT_VALIDITY]. */
     val statementValidity: Duration = DEFAULT_STATEMENT_VALIDITY,
     /** Supplies a renewed chain for every request object; the alternative to [trustChain]. */
     val trustChainSource: TrustChainSource? = null,
@@ -83,27 +85,31 @@ data class RpFederationConfig(
     val trustMarks: List<RpTrustMark> = emptyList(),
     /** Supplies renewed trust marks for every entity configuration; the alternative to [trustMarks]. */
     val trustMarkSource: TrustMarkSource? = null,
+    /**
+     * The relying party's privacy policy, published as `federation_entity.policy_uri`.
+     * IT-Wallet 1.4.7 REQUIRES it, as it does [logoUri], of a leaf entity; optional here, so
+     * that a configuration without them still starts. An `https` URL.
+     */
+    val policyUri: String? = null,
+    /** The relying party's logo, published as `federation_entity.logo_uri`; an `https` URL. */
+    val logoUri: String? = null,
+    /** The relying party's terms of service, published as `federation_entity.tos_uri`; an `https` URL. */
+    val tosUri: String? = null,
 ) {
     init {
         // The spec mandates HTTPS entity ids with a host; plain http is tolerated for the
-        // EXACT localhost hosts only (parsed, not prefix-matched: "http://localhost.evil"
-        // must not pass), so the demo and local development need no TLS terminator.
-        val uri = runCatching { java.net.URI(entityId) }.getOrNull()
-        val host = uri?.host
-        val allowed =
-            !host.isNullOrBlank() &&
-                // OpenID Federation entity identifiers carry no query and no fragment.
-                uri.query == null &&
-                uri.fragment == null &&
-                (uri.scheme == "https" || (uri.scheme == "http" && host in LOCALHOST_HOSTS))
-        require(allowed) { "the federation entity id must be an HTTPS URL with a host, no query, no fragment" }
-        require(statementValidity > Duration.ZERO) { "statementValidity must be positive (exp must follow iat)" }
-        require(federationKey.isPrivate) { "federationKey must contain private key material" }
-        require(federationKey.curve == Curve.P_256) { "federationKey must be a P-256 key (IT-Wallet profile)" }
-        require(!federationKey.keyID.isNullOrBlank()) { "federationKey must carry a kid" }
-        // One key, one purpose, as for the protocol keys (RFC 7517 §4.2, §4.4).
-        require(federationKey.keyUse in setOf(null, KeyUse.SIGNATURE)) { "federationKey must not be marked use=enc" }
-        require(federationKey.algorithm in setOf(null, JWSAlgorithm.ES256)) { "federationKey must be for ES256" }
+        // loopback hosts only. OpenID Federation entity identifiers carry no query and no fragment.
+        val uri = httpsOrLoopbackUri(entityId)
+        require(uri != null && uri.query == null && uri.fragment == null) {
+            "the federation entity id must be an HTTPS URL with a host, no query, no fragment"
+        }
+        require(statementValidity > Duration.ZERO && statementValidity <= MAX_STATEMENT_VALIDITY) {
+            "statementValidity must be positive (exp must follow iat) and at most $MAX_STATEMENT_VALIDITY"
+        }
+        requireFederationKey()
+        requireHttpsWhenSet("policyUri", policyUri)
+        requireHttpsWhenSet("logoUri", logoUri)
+        requireHttpsWhenSet("tosUri", tosUri)
         require(authorityHints.isNotEmpty()) { "authorityHints must name at least one superior" }
         require(contacts.isNotEmpty() && contacts.none { it.isBlank() }) {
             "contacts must name at least one way to reach the operator (federation_entity.contacts is essential)"
@@ -124,13 +130,33 @@ data class RpFederationConfig(
         }
     }
 
+    private fun requireFederationKey() {
+        require(federationKey.isPrivate) { "federationKey must contain private key material" }
+        require(federationKey.curve == Curve.P_256) { "federationKey must be a P-256 key (IT-Wallet profile)" }
+        require(!federationKey.keyID.isNullOrBlank()) { "federationKey must carry a kid" }
+        // One key, one purpose, as for the protocol keys (RFC 7517 §4.2, §4.4).
+        require(federationKey.keyUse in setOf(null, KeyUse.SIGNATURE)) { "federationKey must not be marked use=enc" }
+        require(federationKey.algorithm in setOf(null, JWSAlgorithm.ES256)) { "federationKey must be for ES256" }
+        requireKeyOperations("federationKey", federationKey, KeyOperation.SIGN)
+    }
+
+    private fun requireHttpsWhenSet(
+        name: String,
+        url: String?,
+    ) {
+        if (url == null) return
+        val uri = runCatching { java.net.URI(url) }.getOrNull()
+        require(uri?.scheme == "https" && !uri.host.isNullOrBlank()) { "$name must be an https URL with a host" }
+    }
+
     /** Nimbus keys serialize their private parameters: never let them reach a log. */
     override fun toString(): String = "RpFederationConfig(federationKey=kid:${federationKey.keyID})"
 
     companion object {
         val DEFAULT_STATEMENT_VALIDITY: Duration = Duration.ofDays(1)
 
-        private val LOCALHOST_HOSTS = setOf("localhost", "127.0.0.1")
+        /** The longest accepted [statementValidity]: 3650 days, about ten years. */
+        val MAX_STATEMENT_VALIDITY: Duration = Duration.ofDays(3650)
     }
 }
 
@@ -151,7 +177,8 @@ object RpEntityConfiguration {
      * comes from [RpFederationConfig.statementValidity], so callers should rebuild it
      * rather than cache it indefinitely. Throws [IllegalArgumentException] if `client_id`
      * and the federation entity id disagree under the `openid_federation` scheme — a
-     * mismatch a wallet would reject on every presentation (WP_086).
+     * mismatch a wallet would reject on every presentation (WP_086) — and if the federation
+     * key is one of the protocol keys, or shares a kid with one.
      */
     fun build(
         config: RelyingPartyConfiguration,
@@ -166,6 +193,13 @@ object RpEntityConfiguration {
                 "client_id and federation entityId must agree under the openid_federation scheme"
             }
         }
+        requireDistinctKeys(
+            listOfNotNull(
+                config.keys.requestSigningKey,
+                config.keys.responseEncryptionKey,
+                federation.federationKey,
+            ),
+        )
         val now = clock.instant()
         val claims =
             JWTClaimsSet
@@ -207,6 +241,9 @@ object RpEntityConfiguration {
                     put("organization_name", federation.organizationName)
                     put("homepage_uri", entityId)
                     put("contacts", federation.contacts)
+                    federation.policyUri?.let { put("policy_uri", it) }
+                    federation.logoUri?.let { put("logo_uri", it) }
+                    federation.tosUri?.let { put("tos_uri", it) }
                 },
             "openid_credential_verifier" to
                 mapOf(
@@ -240,8 +277,7 @@ object RpEntityConfiguration {
                                 listOfNotNull(
                                     // Published with its use and alg, as the encryption key is:
                                     // a key without `use` is a key for anything.
-                                    ECKey
-                                        .Builder(config.keys.requestSigningKey.toPublicJWK())
+                                    publishedJwk(config.keys.requestSigningKey)
                                         .keyUse(KeyUse.SIGNATURE)
                                         .algorithm(JWSAlgorithm.ES256)
                                         .build()
@@ -276,7 +312,8 @@ object RpEntityConfiguration {
                 ),
         )
 
-    private fun publicJwks(key: ECKey): Map<String, Any> = mapOf("keys" to listOf(key.toPublicJWK().toJSONObject()))
+    private fun publicJwks(key: ECKey): Map<String, Any> =
+        mapOf("keys" to listOf(publishedJwk(key).build().toJSONObject()))
 
     const val ENTITY_STATEMENT_TYP = "entity-statement+jwt"
     const val WELL_KNOWN_PATH = "/.well-known/openid-federation"

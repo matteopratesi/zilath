@@ -130,6 +130,7 @@ class SdJwtVcCredentialVerifier : CredentialVerifier {
         checkTemporalValidity(verified.sdJwt.jwt, ctx)
         checkTypIfPresent(verified.keyBindingJwt.header, KEY_BINDING_TYPS, RejectionReason.INVALID_KEY_BINDING)
         checkKeyBinding(verified.keyBindingJwt, ctx)
+        checkNoRepeatedDigest(signed)
         checkRecreatedDepth(signed)
         val recreated = recreateClaimsOf(verified.sdJwt, signed)
         checkEnvelopeIsPlaintext(recreated)

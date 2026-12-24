@@ -27,14 +27,18 @@ import java.time.Instant
 import java.util.Date
 
 /** [key] carrying an `x5c` chain of one: a self-signed certificate for its public half. */
-internal fun withSelfSignedCertificate(key: ECKey): ECKey {
+internal fun withSelfSignedCertificate(
+    key: ECKey,
+    notBefore: Instant = Instant.parse("2026-01-01T00:00:00Z"),
+    notAfter: Instant = Instant.parse("2036-01-01T00:00:00Z"),
+): ECKey {
     val name = X500Name("CN=rp.example")
     val certificate =
         JcaX509v3CertificateBuilder(
             name,
             BigInteger.ONE,
-            Date.from(Instant.parse("2026-01-01T00:00:00Z")),
-            Date.from(Instant.parse("2036-01-01T00:00:00Z")),
+            Date.from(notBefore),
+            Date.from(notAfter),
             name,
             key.toECPublicKey(),
         ).build(JcaContentSignerBuilder("SHA256withECDSA").build(key.toECPrivateKey()))

@@ -130,6 +130,18 @@ private val SIGNED_TEXT_OPS =
     }
 
 /**
+ * RFC 9901 §7.1: a credential in which a digest is found more than once, in the payload or
+ * through the disclosures, "MUST be rejected". The EUDI library does so, but does not see the
+ * digests of an array directly inside a plaintext array: repeated there at each level, a few
+ * kilobytes of disclosures stand for a credential too large to put back together.
+ */
+internal fun checkNoRepeatedDigest(signed: SignedClaims) {
+    if (signed.repeatsADigest()) {
+        reject(RejectionReason.DISCLOSURE_TAMPERED, "a digest stands more than once in the credential")
+    }
+}
+
+/**
  * Refuses, before anything is recreated, a credential that would nest more than
  * [MAX_RECREATED_DEPTH] levels: each disclosure is measured on its own by
  * [checkPresentationLimits], and disclosures chained through each other's digests add up.

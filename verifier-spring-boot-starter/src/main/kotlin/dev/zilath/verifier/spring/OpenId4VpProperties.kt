@@ -36,7 +36,11 @@ data class OpenId4VpProperties(
      * Either mismatch fails the application at startup, not at the first wallet.
      */
     val clientId: String = "",
-    /** Public base URL of the request endpoint, e.g. `https://rp.example/openid4vp/request`. */
+    /**
+     * Public base URL of the request endpoint, e.g. `https://rp.example/openid4vp/request`.
+     * This one, [responseUriBase] and [sameDeviceCallbackBase] follow the rule of
+     * [dev.zilath.verifier.openid4vp.RpEndpoints]: `https`, no final slash.
+     */
     val requestUriBase: String = "",
     /** Public base URL of the response endpoint, e.g. `https://rp.example/openid4vp/response`. */
     val responseUriBase: String = "",
@@ -130,12 +134,21 @@ data class OpenId4VpProperties(
          * [dev.zilath.verifier.openid4vp.TrustMarkSource] bean instead.
          */
         val trustMarks: List<TrustMark> = emptyList(),
+        /**
+         * The relying party's privacy policy, an `https` URL, published as `policy_uri`.
+         * IT-Wallet 1.4.7 REQUIRES it and [logoUri] of a leaf entity; empty: not published.
+         */
+        val policyUri: String = "",
+        /** The relying party's logo, an `https` URL, published as `logo_uri`. */
+        val logoUri: String = "",
+        /** The relying party's terms of service, an `https` URL, published as `tos_uri`. */
+        val tosUri: String = "",
     ) {
         /** The federation key carries private key material: never let it reach a log. */
         override fun toString(): String =
             "Federation(entityId=$entityId, federationKeyJwk=[REDACTED], authorityHints=$authorityHints, " +
                 "organizationName=$organizationName, contacts=$contacts, trustChain=${trustChain.size} statements, " +
-                "trustMarks=${trustMarks.map { it.type }})"
+                "trustMarks=${trustMarks.map { it.type }}, policyUri=$policyUri, logoUri=$logoUri, tosUri=$tosUri)"
     }
 
     /** One trust mark: its type identifier and the signed JWT its issuer returned. */

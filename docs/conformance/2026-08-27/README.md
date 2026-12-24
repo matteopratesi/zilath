@@ -4,7 +4,7 @@ Tool: `@pagopa/it-wallet-conformance-tool` **1.2.1**, `test:presentation`, walle
 
 | run | passed | failed | skipped |
 |---|---|---|---|
-| 2026-08-24 (M0) | 33 | 36 | 22 |
+| 2026-08-24 | 33 | 36 | 22 |
 | this morning, right after the gap PRs | 33 | 36 | 22 |
 | **after wiring the harness** | **67** | **23** | **1** |
 

@@ -8,6 +8,147 @@ Until 1.0.0 the public API may change between minor versions. Anything that chan
 verifier accepts or rejects is called out explicitly, because that is the kind of change
 that can silently let something through.
 
+## [Unreleased]
+
+The low findings of the review 0.6.0 came out of. Some of it refuses more, some less.
+
+### Breaking
+
+- New last parameters, each with a default: `decisionCacheTime` of `FederationTrustEvaluator`,
+  `format` of `IssuerTrustInput`, and `policyUri`, `logoUri` and `tosUri` of `RpFederationConfig` and
+  of the starter's `Federation`. Kotlin sources that call these constructors compile as they did;
+  Java sources have to pass the new parameters, and binaries do not link.
+- **The request, response and same-device callback bases have to be `https` URLs** with a host, a
+  port from 1 to 65535 when one is given, a normalized path and no user, query, fragment or final
+  slash. Plain `http` is taken for the loopback only (`localhost`, `127.0.0.1`, `[::1]`): elsewhere,
+  the local network included, the presentation would travel in clear. A callback of the form
+  `myapp://` is refused because any app can register the same scheme, receive the `response_code`
+  and read the outcome with it: a native app takes an `https` link it has claimed (Android App
+  Links, iOS Universal Links).
+- **A relying party configuration that would fail at every use no longer starts**: a blank client
+  id, a key whose `key_ops` rule out what it is for, a federation entity id with a port outside 1 to
+  65535, a `statementValidity` over 3650 days. And the entity configuration is not built with a
+  federation key that is one of the protocol keys or shares a `kid` with one.
+- **A DCQL query with a member OpenID4VP 1.0 does not define is refused** when `PresentationRequest`
+  is built, by the name of the member. A misspelled `values` was signed, ignored by the wallet and
+  never checked. Refused too: `intent_to_retain` outside an mdoc query, and a credential query id
+  with anything but letters, digits, `_` and `-`.
+- **`X509TrustEvaluator` answers for an mdoc only.** Given to the verifier of SD-JWT VCs, which does
+  not tie a certificate to the `iss`, it could trust an issuer under another's name. Code that
+  builds an `IssuerTrustInput` for it must set `format = CredentialFormat.MDOC`, as
+  `MdocCredentialVerifier` does.
+- `VerificationContext` refuses a blank `expectedNonce` and a `keyBindingMaxAge` that is not
+  positive; `OAuthStatusListChecker` a `maxAge` that is not positive or is over 3650 days;
+  `HttpDocumentFetcher` a timeout over one hour.
+- The contract kit for a `TransactionStore` checks that every state and rejection reason reads back
+  as it was written, and that ids which differ only in case or by a trailing space are different
+  ones: a store that passed may now fail.
+
+### Security — what the verifiers now refuse
+
+- **Keys an issuer does not publish for signing.** A credential no longer verifies with a key whose
+  `use` is not `sig`, whose `key_ops`, if it lists any, name neither `verify` nor `sign`, or that is
+  `revoked` as `compromised`. One that expired or was superseded still verifies what it signed.
+- **A trust chain through an intermediate whose own configuration is expired**, or does not verify
+  with a key of its own `jwks`, as OpenID Federation 1.0 §3.2 asks. It says where to ask for
+  statements and who its superiors are, and was used without being checked; the statements
+  themselves always were, with the keys a superior attests.
+- **A subordinate statement that repeats a member name** in `metadata`, `metadata_policy` or
+  `constraints`: the parser kept the last one, and dropped without a word what the first
+  restricted. And an entity statement whose `exp` or `iat` is too large to be a date.
+- **An excluded name written with its trailing dot**, `host.example.com.`, no longer gets past
+  `naming_constraints`.
+- **In an SD-JWT VC**: a key binding whose `exp` is past or whose `nbf` is to come by more than
+  `keyBindingMaxAge`; a `cnf.jwk` published with its private part, with which anyone could sign; a
+  claim to hand over that still holds a `_sd` or a `...` member (`DISCLOSURE_TAMPERED`); an RSA
+  signature shorter than the key's modulus, whichever security provider the JVM has first; a digest
+  that stands twice, also in an array directly inside another (`DISCLOSURE_TAMPERED`): repeated at
+  each level, 16 KB from an issuer trusted for the type kept a thread busy for over 20 seconds.
+- **In an mdoc**: a map key that is a string of indefinite length, which could hide one name behind
+  another; below a listed CA, a certificate signed with MD2, MD4, MD5 or SHA-1 or with an RSA key
+  under 2048 bits, whatever the JVM's security properties say; a chain entry that is not DER. One
+  nested on purpose made `X509TrustEvaluator` throw a `StackOverflowError`.
+- **A transaction id of a shape the flows do not generate** is unknown before the `TransactionStore`
+  is asked for it.
+
+### Security — logs
+
+- The `toString` of a presentation gives its length and that of `DisclosedClaims` the names of the
+  claims, never the values; that of `VerificationContext` leaves the nonce out.
+- Unusable trust marks are reported in one warning, and again when they change or come back. With two
+  of them, every request for the entity configuration wrote both. The same for a trust chain.
+- The starter answers 415 to a multipart body on its wallet endpoints before reading it. The servlet
+  container wrote it to temporary files first. An endpoint the application writes itself, as for age
+  verification, is not covered: the README says what to set.
+
+### Changed — what is accepted that was refused
+
+- **An issuer whose policy sets a `scope` with `one_of`**, or writes a whole number as `1.0`, is no
+  longer untrusted for that. A statement about it may last `maxStatementLifetime` and the minute of
+  clock skew: the production anchor's lasts the default exactly, and one second more refused every
+  issuer under it.
+- **An issuer key whose `key_ops` name, beside `verify` or `sign`, an operation nobody registered.**
+  RFC 7517 allows one, and the key was dropped.
+- **A federation or a status list server that compresses its answer with gzip** although it was
+  asked not to. The size limit and the deadline hold for what comes out as well.
+- **A status list token up to a minute past its `exp`**: with a clock a little ahead, every holder
+  was refused as each token ended.
+- **A requested number matches however it is written**: 18 is 18.0, and never "18". One written in more
+  than 1,000 characters matches only the same text.
+- **An mdoc under a CA renewed with its key**, when the signer's certificate names the old one by
+  serial or key identifier. And one signed with ESP256, ESP384 or ESP512, the names RFC 9864 gives
+  to ES256, ES384 and ES512 on their own curves.
+- **An mdoc issuer is trusted for the document types of every entry of the list that vouches for
+  it**, not only of the nearest. If your list has both a CA and a signer it certifies, the signer's
+  entry no longer narrows what the CA's allows: **check the lists that overlap**.
+- **An error the wallet sends inside the encrypted response** is recorded as its answer, as one sent
+  in clear is. It was a `MALFORMED` response.
+
+### Changed
+
+- A number in the plaintext of an SD-JWT VC is handed over as the issuer signed it: beyond 64 bits,
+  or about 17 digits, it was rounded. A `null` at the top level is handed over as a disclosed one
+  is, and satisfies a request for that claim, where it read as absent.
+- `HttpDocumentFetcher` names itself (`User-Agent: zilath`) and the type it asks for, tries 4
+  addresses of a host at most, of both families when it has both, and none after a refused
+  certificate, and refuses a port outside 1 to 65535. A host whose four are all down now fails.
+- When the `TransactionStore` throws as an outcome is recorded, the update is tried three times in
+  all, and the wallet gets its same-device redirect even if a failed one had been written. A
+  transaction that has an outcome is answered `REPLAY` whatever state the store gives back.
+- The sweep of the in-memory store goes on after an `OutOfMemoryError`, which used to end it, and past
+  an entry it fails on, which used to fail the call that had started it.
+- A failed `metadata_policy` names the entity type and the parameter, and a statement that lasts too
+  long the limit it broke; an mdoc dated outside its signer's certificate has a `detail` of its own,
+  and so has a trust anchor that signs with a key you have not configured.
+- The entity configuration and `client_metadata` publish keys without their `key_ops`, so a key
+  exported by WebCrypto works. It was published as it was, for an operation only its private half
+  can do.
+- A trust mark or a trust chain whose dates are out of range is left out when it comes from a source,
+  and refused at startup when it is configured.
+- A leaf certificate outside its validity is logged, once. The request object still carries it.
+
+### Added
+
+- `decisionCacheTime` on `FederationTrustEvaluator`, off by default, 15 minutes at most: a trusted
+  decision made from documents all fetched at that time is given again for the same issuer. It
+  spares the federation, and the issuer does not see each verification; a withdrawal is heard later
+  by as much. Never a refusal, nor anything `offlineFallback` decided.
+- `MalformedWalletResponseException`, for a `WalletProfile` to say that it could not decode a
+  response: it is rejected as `MALFORMED`, where anything a profile threw was `INTERNAL_ERROR`.
+- `CredentialFormat`, which `IssuerTrustInput.format` carries, for a `TrustEvaluator` that serves
+  both formats.
+- `policyUri`, `logoUri` and `tosUri`, and `zilath.openid4vp.federation.policy-uri`, `logo-uri` and
+  `tos-uri`: `https` URLs published in `federation_entity`. IT-Wallet 1.4.7 requires the first two.
+- `RpFederationConfig.MAX_STATEMENT_VALIDITY`; and in the starter the bean `openId4VpMultipartFilter`,
+  which a bean of the same name replaces.
+
+### Release
+
+- `verify-bundle.sh` verifies the signatures, the signer and the checksums, and that each module has
+  its own five files; it only looked for the `.asc`, `.md5` and `.sha1` files. The documentation in
+  the javadoc jars is generated without downloading anything.
+- `SECURITY.md` names an address for private reports.
+
 ## [0.6.0] — 2026-12-24
 
 Age verification: a second flow, for a Proof of Age under the EU Age Verification Profile, and

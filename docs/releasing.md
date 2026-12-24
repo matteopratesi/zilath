@@ -113,9 +113,23 @@ gpg --armor --export-secret-keys <FINGERPRINT> > /Volumes/<encrypted-media>/zila
 
 Write it straight to the encrypted medium, never into this checkout and never into your
 home directory "for a second". A secret key sitting in a git working tree is how secret
-keys end up in commits. `scripts/../backup-signing-key.sh` in the working notes does this
-plus a restore test; the point either way is that the file is never in a directory git
-watches.
+keys end up in commits.
+
+Then check that it restores, in an empty keyring that stays on the same medium and goes away
+however the check ends:
+
+```sh
+(
+    GNUPGHOME="$(mktemp -d /Volumes/<encrypted-media>/restore.XXXXXX)" || exit 1
+    export GNUPGHOME
+    trap 'gpgconf --kill all; rm -rf "$GNUPGHOME"' EXIT
+    trap 'exit 1' INT TERM
+    gpg --import /Volumes/<encrypted-media>/zilath-signing-key.asc
+    gpg --list-secret-keys <FINGERPRINT>
+)
+```
+
+The last command lists the key, or says that there is no secret key.
 
 The **revocation certificate** is the file everyone forgets, and it is the one that decides
 what happens on the bad day. With it you can announce that the key is dead even if you no

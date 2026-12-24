@@ -54,7 +54,8 @@ internal fun tombstoneOf(outcome: FlowOutcome?): FlowOutcome? =
  * without it was redacted — by a store whose clock read a later instant than [now] did, the
  * in-memory store's sweep among them. Taken for unexpired, it had a request object built
  * without its key — the static key in its place, or a failure when there is none — and a
- * response consumed it as if it were open.
+ * response consumed it as if it were open. One that has an outcome is not open, whatever state
+ * the store reads back: it was answered.
  *
  * That holds only where transactions are [keyed]. One that never had a key gives no such sign,
  * and needs none: redaction takes nothing from it while it is open.
@@ -62,7 +63,10 @@ internal fun tombstoneOf(outcome: FlowOutcome?): FlowOutcome? =
 internal fun Transaction.isExpiredOrRedacted(
     now: Instant,
     keyed: Boolean,
-): Boolean = isExpired(now) || (keyed && state == TransactionState.CREATED && responseEncryptionKey == null)
+): Boolean {
+    val redacted = keyed && state == TransactionState.CREATED && responseEncryptionKey == null && outcome == null
+    return isExpired(now) || redacted
+}
 
 /**
  * Redacts the transaction [txId] in place if it has expired at [now], and returns what the

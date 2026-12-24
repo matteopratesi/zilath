@@ -20,12 +20,32 @@ import com.nimbusds.jose.JWEAlgorithm
 import com.nimbusds.jose.JWSAlgorithm
 import com.nimbusds.jose.jwk.Curve
 import com.nimbusds.jose.jwk.ECKey
+import com.nimbusds.jose.jwk.KeyOperation
 import com.nimbusds.jose.jwk.KeyUse
 import dev.zilath.verifier.core.StatusChecker
 import dev.zilath.verifier.core.TrustEvaluator
+import java.net.URI
 import java.time.Duration
 
-/** The public endpoints the wallet interacts with, without trailing slash. */
+/**
+ * The public endpoints the wallet interacts with, without trailing slash.
+ *
+ * Each is an `https` URL (the scheme in any case) with a host and no user information, query or
+ * fragment. The host is a name, which may contain `_`, or an IP address. A port, when given, is
+ * between 1 and 65535. A path is fine if it does not end in a slash and has no empty, `.` or
+ * `..` segment (`%2E` counts as a dot): a wallet or a proxy would normalize it, and the address
+ * reached would no longer be the one announced.
+ *
+ * Plain `http` is taken for the loopback hosts `localhost`, `127.0.0.1` and `[::1]` only, so
+ * that local development needs no TLS terminator: elsewhere the request, the response and the
+ * response code would travel over a connection that others can read and change.
+ *
+ * A private-use scheme such as `myapp://` is refused, for [sameDeviceCallbackBase] too: any app
+ * can register the same scheme, receive the `response_code` and read the outcome with it. A
+ * native app uses an `https` link it has claimed (Android App Links, iOS Universal Links).
+ *
+ * Anything else throws [IllegalArgumentException].
+ */
 data class RpEndpoints(
     /** Base of the request object endpoint: the transaction id is appended as a path segment. */
     val requestUriBase: String,
@@ -46,7 +66,93 @@ data class RpEndpoints(
      * the Spring starter's does; GET is always served.
      */
     val requestUriMethodPost: Boolean = false,
-)
+) {
+    init {
+        requireEndpoint("requestUriBase", requestUriBase)
+        requireEndpoint("responseUriBase", responseUriBase)
+        sameDeviceCallbackBase?.let { requireEndpoint("sameDeviceCallbackBase", it) }
+    }
+
+    private fun requireEndpoint(
+        name: String,
+        url: String,
+    ) {
+        val uri = httpsOrLoopbackUri(url, anyHostName = true)
+        val plain =
+            uri != null &&
+                listOf(uri.rawUserInfo, uri.rawQuery, uri.rawFragment).all { it == null } &&
+                isNormalizedPath(uri.rawPath)
+        require(plain && !url.endsWith("/")) {
+            "$name must be an https URL with a host (plain http for a loopback host only) and a " +
+                "normalized path, with no user, query, fragment or final slash"
+        }
+    }
+}
+
+/**
+ * [url] parsed, when it is an `https` URL with a host and no impossible port, or a plain `http`
+ * one for the exact loopback hosts, parsed and not prefix-matched ("http://localhost.evil" must
+ * not pass); null otherwise. The scheme and the host are compared without regard to case.
+ *
+ * With [anyHostName], an `https` host `java.net.URI` does not take for one, such as
+ * `my_app.example`, is accepted too: the returned URI then has a null `host`.
+ */
+internal fun httpsOrLoopbackUri(
+    url: String,
+    anyHostName: Boolean = false,
+): URI? =
+    runCatching { URI(url) }.getOrNull()?.takeIf { uri ->
+        val host = uri.host
+        val https = uri.scheme.equals("https", ignoreCase = true)
+        when {
+            host == null -> anyHostName && https && isHostNameAuthority(uri.rawAuthority)
+            uri.port != -1 && uri.port !in PORTS -> false
+            else -> https || uri.scheme.equals("http", ignoreCase = true) && host.lowercase() in LOOPBACK_HOSTS
+        }
+    }
+
+/** Whether [authority] is a host name, `_` included, with at most a valid port: no user information. */
+private fun isHostNameAuthority(authority: String?): Boolean {
+    val match = authority?.let(HOST_NAME_AUTHORITY::matchEntire)
+    val port = match?.groups?.get(1)
+    return match != null && (port == null || port.value.toInt() in PORTS)
+}
+
+/** Whether normalizing [rawPath] would leave its segments as they are. */
+private fun isNormalizedPath(rawPath: String): Boolean =
+    rawPath
+        .split("/")
+        .drop(1)
+        .map { it.replace("%2e", ".", ignoreCase = true) }
+        .none { it in UNNORMALIZED_SEGMENTS }
+
+private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1", "[::1]")
+private const val HIGHEST_PORT = 65_535
+private val PORTS = 1..HIGHEST_PORT
+private val HOST_NAME_AUTHORITY = Regex("[A-Za-z0-9._-]+(?::([0-9]{1,5}))?")
+private val UNNORMALIZED_SEGMENTS = setOf("", ".", "..")
+
+/**
+ * A key's `key_ops` (RFC 7517 §4.3), when it has one, must allow what the key is for: one of
+ * [needed]. Publishing drops the member, see [publishedJwk].
+ */
+internal fun requireKeyOperations(
+    name: String,
+    key: ECKey,
+    vararg needed: KeyOperation,
+) {
+    val operations = key.keyOperations ?: return
+    require(needed.any { it in operations }) {
+        "$name key_ops must include ${needed.joinToString(" or ") { it.identifier() }}"
+    }
+}
+
+/**
+ * The public half of [key] to publish, without `key_ops`: it describes what the private half
+ * may do, and on a public key it stops an importer that honours it (WebCrypto) from verifying
+ * or agreeing with it, and contradicts the `use` added here.
+ */
+internal fun publishedJwk(key: ECKey): ECKey.Builder = ECKey.Builder(key.toPublicJWK()).keyOperations(null)
 
 /**
  * The relying party's long-lived keys. They carry PRIVATE material, so an instance must
@@ -84,6 +190,7 @@ data class RpKeys(
         require(
             requestSigningKey.algorithm in setOf(null, JWSAlgorithm.ES256),
         ) { "requestSigningKey must be for ES256" }
+        requireKeyOperations("requestSigningKey", requestSigningKey, KeyOperation.SIGN)
         responseEncryptionKey?.let { encryption ->
             requireProfileKey("responseEncryptionKey", encryption)
             require(encryption.keyUse in setOf(null, KeyUse.ENCRYPTION)) {
@@ -92,6 +199,12 @@ data class RpKeys(
             require(encryption.algorithm in setOf(null, JWEAlgorithm.ECDH_ES)) {
                 "responseEncryptionKey must be for ECDH-ES"
             }
+            requireKeyOperations(
+                "responseEncryptionKey",
+                encryption,
+                KeyOperation.DERIVE_KEY,
+                KeyOperation.DERIVE_BITS,
+            )
         }
         // The fourth internal review found nothing comparing the two: the same key for both
         // jobs, or two keys under one kid — which the wallet uses to pick one (RFC 7517
@@ -164,6 +277,7 @@ data class RelyingPartyConfiguration(
     val maxWalletResponseLength: Int = DEFAULT_MAX_WALLET_RESPONSE_LENGTH,
 ) {
     init {
+        require(clientId.isNotBlank()) { "clientId must not be blank" }
         require(maxWalletResponseLength > 0) { "maxWalletResponseLength must be positive" }
         requireValidTimeToLive(transactionTimeToLive)
         // The federation key signs entity statements and nothing else: sharing it with the
@@ -240,7 +354,7 @@ internal fun requireValidTimeToLive(transactionTimeToLive: Duration) {
 }
 
 /** Distinct keys under distinct kids: one key, one purpose, one name (RFC 7517 §4.5). */
-private fun requireDistinctKeys(keys: List<ECKey>) {
+internal fun requireDistinctKeys(keys: List<ECKey>) {
     require(keys.map { it.computeThumbprint() }.toSet().size == keys.size) {
         "the relying party keys must be distinct: one key per purpose"
     }

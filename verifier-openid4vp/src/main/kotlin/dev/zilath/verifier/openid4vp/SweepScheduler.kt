@@ -52,8 +52,16 @@ internal class SharedDaemonSweepScheduler(
     ): AutoCloseable {
         val pool = executor ?: newExecutor().also { executor = it }
         // A periodic task that throws is silently never run again, and would never be
-        // counted as closed: the sweep must not throw.
-        val safe = Runnable { runCatching { task.run() } }
+        // counted as closed: the sweep must not throw. And the catch must allocate nothing:
+        // with the heap still full, keeping the failure in a Result would throw once more.
+        val safe =
+            Runnable {
+                try {
+                    task.run()
+                } catch (ignored: Throwable) {
+                    // The next run sweeps what this one left.
+                }
+            }
         val future = pool.scheduleWithFixedDelay(safe, period.toMillis(), period.toMillis(), TimeUnit.MILLISECONDS)
         active++
         return AutoCloseable { release(future) }

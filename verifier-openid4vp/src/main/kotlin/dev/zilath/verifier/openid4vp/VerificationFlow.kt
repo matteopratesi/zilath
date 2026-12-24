@@ -97,8 +97,8 @@ interface VerificationFlow {
      * [awaitOutcome] then reports only for the first response to an open transaction, and
      * only cross-device or after the same-device return: a replay or a later error is
      * answered for itself while the checkout keeps reading the first outcome; an error
-     * posted after expiry is acknowledged while the checkout reads what expiry left (see
-     * [FlowOutcome]); and a same-device outcome reads [FlowOutcome.Pending] until the
+     * sent in clear after expiry is acknowledged while the checkout reads what expiry left
+     * (see [FlowOutcome]); and a same-device outcome reads [FlowOutcome.Pending] until the
      * user-agent returns.
      *
      * The result also carries what the acknowledgement to the wallet needs: for a
@@ -251,8 +251,9 @@ data class PollToken(
  * `dc+sd-jwt` (or the pre-1.0 `vc+sd-jwt`) and `mso_mdoc`, no `meta` object with the credential
  * type, which is a non-empty `vct_values` or, for an mdoc, a `doctype_value`,
  * `credential_sets`, `multiple: true`, `trusted_authorities`,
- * `require_cryptographic_holder_binding: false`, or `claims`/`claim_sets` that do not follow
- * OpenID4VP 1.0 §6 and §7. For an SD-JWT VC also a path with an integer component: the
+ * `require_cryptographic_holder_binding: false`, a member OpenID4VP 1.0 does not define, an id
+ * that is not letters, digits, underscores and hyphens, or `claims`/`claim_sets` that do not
+ * follow OpenID4VP 1.0 §6 and §7. For an SD-JWT VC also a path with an integer component: the
  * position of an array element in what the holder discloses is not its position in what the
  * issuer signed, so ask with `null` and name the elements in `values`. For an mdoc also: no
  * `claims`, a path that is not a namespace and an element, or `intent_to_retain: true`: this
