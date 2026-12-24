@@ -191,7 +191,10 @@ fun isOver18(outcome: FlowOutcome): Boolean =
 ```
 
 The endpoint is the application's: a `POST` to `/age/response/{id}` with a form body, which goes
-to `flow.handleWalletResponse(TransactionId(id), DirectPostBody(form))`. Answer the wallet in
+to `flow.handleWalletResponse(TransactionId(id), DirectPostBody(form))`. If the application takes no
+file uploads, set `spring.servlet.multipart.enabled=false`: Spring reads a multipart body before it
+looks at what the endpoint accepts, and the container writes its parts to temporary files (the
+starter refuses one on its own endpoints only). Answer the wallet in
 JSON: 200 and `{}` for `Verified`, whatever the age, and for `WalletErrorAcknowledged`; for
 anything else 400, with a sentence for the user that is always the same, never the `detail`. The
 checkout reads the outcome with `awaitOutcome(started.id, started.pollToken)`.

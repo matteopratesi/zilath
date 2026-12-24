@@ -102,8 +102,9 @@ minutes by default, one hour at most), on any store: past it a verified outcome 
 its description (a same-device one whose browser never came back reads `Expired`). The default
 `InMemoryTransactionStore` holds them in the process heap and redacts the entry within 30
 seconds of expiry, even in an idle process, then removes it a minute later. The claims are never
-written to disk by this library, and the starter refuses a multipart body before anything reads
-it, since the servlet container would write what a wallet sent to temporary files. The diagnostic text does leave the transaction: the Spring
+written to disk by this library, and the starter refuses a multipart body on its endpoints
+before anything reads it, since the servlet container would write what a wallet sent to temporary
+files. The diagnostic text does leave the transaction: the Spring
 starter logs the reason and the `detail` of every rejection, and the code of every wallet error,
 and there it lives as long as your logs do.
 
