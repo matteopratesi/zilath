@@ -120,6 +120,79 @@ class DecisionCacheTest {
     }
 
     @Test
+    fun `a decision is never kept past the exp of a superior's configuration`() {
+        val federation =
+            ScriptedFederation.direct().publishes(
+                ANCHOR_ID,
+                signedStatement(anchorKey, ANCHOR_ID, ANCHOR_ID, expiresInSeconds = 60) {
+                    claim("jwks", jwksClaim(anchorKey))
+                    claim(
+                        "metadata",
+                        mapOf("federation_entity" to mapOf("federation_fetch_endpoint" to "$ANCHOR_ID/fetch")),
+                    )
+                },
+            )
+        val evaluator = evaluator(federation)
+        assertTrusted(evaluator.evaluate(inputFor()))
+        clock.pass(Duration.ofSeconds(59))
+        assertTrusted(evaluator.evaluate(inputFor()))
+        assertThat(federation.fetched).hasSize(3)
+        clock.pass(Duration.ofSeconds(1))
+        assertTrusted(evaluator.evaluate(inputFor()))
+        assertThat(federation.fetched).hasSize(6)
+    }
+
+    @Test
+    fun `the time a decision is kept for is counted from the start of its evaluation`() {
+        val federation = ScriptedFederation.direct()
+        // The last document takes ten seconds to come.
+        federation.at(ScriptedFederation.statementUrl(ANCHOR_ID, LEAF_ID)) {
+            clock.pass(Duration.ofSeconds(10))
+            anchorStatementAboutLeaf()
+        }
+        val evaluator = evaluator(federation)
+        assertTrusted(evaluator.evaluate(inputFor()))
+        clock.pass(Duration.ofMinutes(5).minusSeconds(11))
+        assertTrusted(evaluator.evaluate(inputFor()))
+        assertThat(federation.fetched).hasSize(3)
+        clock.pass(Duration.ofSeconds(1))
+        assertTrusted(evaluator.evaluate(inputFor()))
+        assertThat(federation.fetched).hasSize(6)
+    }
+
+    @Test
+    fun `a clock set back before the evaluation gets nothing kept, and what it decides then is kept`() {
+        val federation = ScriptedFederation.direct()
+        val evaluator = evaluator(federation)
+        val first = evaluator.evaluate(inputFor())
+        assertTrusted(first)
+
+        clock.pass(Duration.ofSeconds(-1))
+        val second = evaluator.evaluate(inputFor())
+        assertTrusted(second)
+        assertThat(federation.fetched).hasSize(6)
+        assertThat(evaluator.evaluate(inputFor())).isSameAs(second)
+    }
+
+    @Test
+    fun `a slower evaluation does not overwrite what a later one decided`() {
+        val federation = ScriptedFederation.direct()
+        val evaluator = evaluator(federation)
+        var later: TrustDecision? = null
+        val statement = ScriptedFederation.statementUrl(ANCHOR_ID, LEAF_ID)
+        // While the first evaluation waits for its last document, a second one starts and ends.
+        federation.at(statement) {
+            federation.vouches(ANCHOR_ID, LEAF_ID, anchorStatementAboutLeaf())
+            clock.pass(Duration.ofSeconds(1))
+            later = evaluator.evaluate(inputFor())
+            anchorStatementAboutLeaf()
+        }
+        val earlier = evaluator.evaluate(inputFor())
+        assertTrusted(earlier)
+        assertThat(evaluator.evaluate(inputFor())).isSameAs(later).isNotSameAs(earlier)
+    }
+
+    @Test
     fun `a failure is not kept`() {
         val federation = ScriptedFederation.direct().withdraws(ANCHOR_ID, LEAF_ID)
         val evaluator = evaluator(federation)

@@ -65,7 +65,9 @@ internal class DecisionCache(
 
     /**
      * Keeps what [chain] decided for [issuer], in an evaluation started at [from]. A chain any
-     * document of which is not from this evaluation is not kept.
+     * document of which is not from this evaluation is not kept. Neither is one from an
+     * evaluation that started before the one already kept, unless the clock has been set back
+     * to before that one.
      */
     @Synchronized
     fun keep(
@@ -74,12 +76,21 @@ internal class DecisionCache(
         chain: ValidatedChain,
         from: Instant,
     ) {
-        if (keepFor.isZero || chain.unanswered.isNotEmpty()) return
+        if (keepFor.isZero || chain.unanswered.isNotEmpty() || isOutdated(issuer, from)) return
         val documents = chain.statements + chain.links.mapNotNull { it.superiorConfiguration }
         val until = minOf(from.plus(keepFor), documents.minOf { it.expiresAt })
         decisions.remove(issuer)
         decisions[issuer] = Kept(chain.decision, preferredSuperiors, chain.links.size == 1, from, until)
         if (decisions.size > MAX_DECISIONS) decisions.remove(decisions.keys.first())
+    }
+
+    /** Whether what is kept for [issuer] is of a later evaluation than one started at [from]. */
+    private fun isOutdated(
+        issuer: String,
+        from: Instant,
+    ): Boolean {
+        val kept = decisions[issuer] ?: return false
+        return from.isBefore(kept.from) && !clock.instant().isBefore(kept.from)
     }
 
     companion object {

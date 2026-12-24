@@ -227,6 +227,10 @@ class X509TrustEvaluator(
         } catch (ignored: Exception) {
             // Whatever it is: one anchor that fails takes nothing away from what another gives.
             false
+        } catch (ignored: StackOverflowError) {
+            // The same for a stack run out by recursion over certificates someone else wrote:
+            // it has unwound by here, and the next anchor starts from the same depth.
+            false
         }
 
     /**

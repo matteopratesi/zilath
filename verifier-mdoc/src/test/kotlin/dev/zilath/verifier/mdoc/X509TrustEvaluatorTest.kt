@@ -30,12 +30,18 @@ import org.bouncycastle.asn1.x509.GeneralName
 import org.bouncycastle.asn1.x509.GeneralNames
 import org.bouncycastle.asn1.x509.KeyPurposeId
 import org.junit.jupiter.api.Test
+import java.math.BigInteger
+import java.security.Principal
+import java.security.PublicKey
+import java.security.cert.X509Certificate
 import java.security.interfaces.ECPublicKey
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.Base64
+import java.util.Date
+import javax.security.auth.x500.X500Principal
 
 /**
  * [X509TrustEvaluator] and [X509TrustAnchor]: the trust rule of the AltID guide, Appendix G,
@@ -451,6 +457,17 @@ class X509TrustEvaluatorTest {
         Base64.getEncoder().encodeToString(ByteArray(depth * 2) { if (it % 2 == 0) 0x30 else 0x80.toByte() })
 
     @Test
+    fun `an anchor whose validation fails in any way takes nothing from what another gives`() {
+        for (failure in listOf<Throwable>(IllegalStateException(), StackOverflowError())) {
+            val broken = BrokenKey(TestPki.certificate("Broken").certificate)
+            val evaluator =
+                X509TrustEvaluator(listOf(X509TrustAnchor(broken), X509TrustAnchor(root.certificate)), clock)
+            broken.failure = failure
+            assertTrusted(evaluator.evaluate(input(signer, intermediate)))
+        }
+    }
+
+    @Test
     fun `an entry nested without end is untrusted, and never an error`() {
         val reason = "the issuer certificate chain is not trusted"
         for (chain in listOf(listOf(nested(200_000)), listOf(signer.encoded, nested(200_000)))) {
@@ -698,4 +715,70 @@ class X509TrustEvaluatorTest {
         val broken = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
         assertThatThrownBy { X509TrustAnchor.fromPem(broken) }.isInstanceOf(IllegalArgumentException::class.java)
     }
+}
+
+/** [real], until [failure] is set: from then on its public key cannot be read. */
+private class BrokenKey(
+    private val real: X509Certificate,
+) : X509Certificate() {
+    var failure: Throwable? = null
+
+    override fun getPublicKey(): PublicKey = failure?.let { throw it } ?: real.publicKey
+
+    override fun checkValidity() = real.checkValidity()
+
+    override fun checkValidity(date: Date) = real.checkValidity(date)
+
+    override fun getVersion() = real.version
+
+    override fun getSerialNumber(): BigInteger = real.serialNumber
+
+    override fun getIssuerDN(): Principal = real.issuerX500Principal
+
+    override fun getSubjectDN(): Principal = real.subjectX500Principal
+
+    override fun getSubjectX500Principal(): X500Principal = real.subjectX500Principal
+
+    override fun getIssuerX500Principal(): X500Principal = real.issuerX500Principal
+
+    override fun getNotBefore(): Date = real.notBefore
+
+    override fun getNotAfter(): Date = real.notAfter
+
+    override fun getTBSCertificate(): ByteArray = real.tbsCertificate
+
+    override fun getSignature(): ByteArray = real.signature
+
+    override fun getSigAlgName(): String = real.sigAlgName
+
+    override fun getSigAlgOID(): String = real.sigAlgOID
+
+    override fun getSigAlgParams(): ByteArray? = real.sigAlgParams
+
+    override fun getIssuerUniqueID(): BooleanArray? = real.issuerUniqueID
+
+    override fun getSubjectUniqueID(): BooleanArray? = real.subjectUniqueID
+
+    override fun getKeyUsage(): BooleanArray? = real.keyUsage
+
+    override fun getBasicConstraints() = real.basicConstraints
+
+    override fun getEncoded(): ByteArray = real.encoded
+
+    override fun verify(key: PublicKey) = real.verify(key)
+
+    override fun verify(
+        key: PublicKey,
+        sigProvider: String,
+    ) = real.verify(key, sigProvider)
+
+    override fun toString() = real.toString()
+
+    override fun hasUnsupportedCriticalExtension() = real.hasUnsupportedCriticalExtension()
+
+    override fun getCriticalExtensionOIDs(): Set<String>? = real.criticalExtensionOIDs
+
+    override fun getNonCriticalExtensionOIDs(): Set<String>? = real.nonCriticalExtensionOIDs
+
+    override fun getExtensionValue(oid: String): ByteArray? = real.getExtensionValue(oid)
 }
