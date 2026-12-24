@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.boot.web.servlet.FilterRegistrationBean
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.test.context.DynamicPropertyRegistry
@@ -131,6 +132,34 @@ class MultipartRefusalTest {
                 .build(),
             HttpResponse.BodyHandlers.ofString(),
         )
+}
+
+/** What the starter registers the refusal on, without a container. */
+class MultipartRefusalRegistrationTest {
+    private val signingKey = ECKeyGenerator(Curve.P_256).keyID("rp-sign").generate()
+
+    @Test
+    fun `a servlet path written without its leading slash is followed all the same`() {
+        for (written in listOf("api", "api/", "/api/")) {
+            webStarterRunner(signingKey).withPropertyValues("spring.mvc.servlet.path=$written").run { context ->
+                val registration = context.getBean("openId4VpMultipartFilter", FilterRegistrationBean::class.java)
+                assertThat(registration.urlPatterns)
+                    .describedAs(written)
+                    .containsExactly("/api/openid4vp/request/*", "/api/openid4vp/response/*")
+            }
+        }
+    }
+
+    @Test
+    fun `the auto-configuration names no Spring Boot web MVC type`() {
+        // Spring reads every signature of a configuration class, and Spring Boot 4 moved these
+        // types to a new package: naming one stops an application on 3.5 with TypeNotPresentException.
+        val named =
+            OpenId4VpAutoConfiguration::class.java.declaredMethods.flatMap { method ->
+                (method.genericParameterTypes + method.genericReturnType).map { it.typeName }
+            }
+        assertThat(named).isNotEmpty().noneMatch { "org.springframework.boot.webmvc." in it }
+    }
 }
 
 /** The same refusal where the application moves no path: the starter's defaults. */

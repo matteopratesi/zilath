@@ -31,13 +31,13 @@ import dev.zilath.verifier.openid4vp.TrustMarkSource
 import dev.zilath.verifier.openid4vp.VerificationFlow
 import dev.zilath.verifier.openid4vp.WalletProfile
 import org.springframework.beans.factory.ObjectProvider
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.autoconfigure.AutoConfiguration
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.web.servlet.FilterRegistrationBean
-import org.springframework.boot.webmvc.autoconfigure.DispatcherServletPath
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Condition
 import org.springframework.context.annotation.ConditionContext
@@ -174,11 +174,14 @@ class OpenId4VpAutoConfiguration {
     @Bean
     @ConditionalOnBean(VerificationFlow::class)
     @ConditionalOnMissingBean(name = ["openId4VpMultipartFilter"])
-    fun openId4VpMultipartFilter(servletPaths: ObjectProvider<DispatcherServletPath>): FilterRegistrationBean<*> {
-        val servletPath = servletPaths.getIfAvailable()
-        val patterns =
-            listOf("/openid4vp/request/*", "/openid4vp/response/*")
-                .map { servletPath?.getRelativePath(it) ?: it }
+    fun openId4VpMultipartFilter(
+        // The property, not Spring Boot's DispatcherServletPath: that type moved in Spring Boot 4,
+        // and naming it here stops an application on 3.5 at startup.
+        @Value("\${spring.mvc.servlet.path:/}") servletPath: String,
+    ): FilterRegistrationBean<*> {
+        val segments = servletPath.trim('/')
+        val prefix = if (segments.isEmpty()) "" else "/$segments"
+        val patterns = listOf("/openid4vp/request/*", "/openid4vp/response/*").map { prefix + it }
         return FilterRegistrationBean(MultipartRefusalFilter()).apply {
             urlPatterns = patterns
             order = Ordered.HIGHEST_PRECEDENCE
