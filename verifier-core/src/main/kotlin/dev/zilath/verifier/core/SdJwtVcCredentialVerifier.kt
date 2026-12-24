@@ -209,6 +209,7 @@ class SdJwtVcCredentialVerifier : CredentialVerifier {
      * no value taken from the credential — not even a timestamp. The reason code says what
      * failed; the exact instant is the holder's, not the log's.
      */
+    @OptIn(InternalZilathApi::class)
     private fun checkTemporalValidity(
         issuerJwt: SignedJWT,
         ctx: VerificationContext,
@@ -270,6 +271,7 @@ class SdJwtVcCredentialVerifier : CredentialVerifier {
     }
 
     /** An `iat` outside the representable range is, a fortiori, outside the window. */
+    @OptIn(InternalZilathApi::class)
     private fun checkKeyBindingFreshness(
         kbJwt: SignedJWT,
         ctx: VerificationContext,

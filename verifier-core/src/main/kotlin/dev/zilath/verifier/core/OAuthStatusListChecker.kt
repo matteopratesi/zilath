@@ -154,6 +154,7 @@ class OAuthStatusListChecker(
      * turns any throw into [CredentialStatus.UNKNOWN]: there is deliberately no path
      * through this function that ends in VALID without all of them having passed.
      */
+    @OptIn(InternalZilathApi::class)
     private fun validate(
         jwt: SignedJWT,
         statusRef: StatusReference,

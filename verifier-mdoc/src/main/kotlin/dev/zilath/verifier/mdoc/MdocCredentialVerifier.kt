@@ -20,6 +20,7 @@ import com.nimbusds.jose.jwk.Curve
 import com.nimbusds.jose.jwk.ECKey
 import com.nimbusds.jose.jwk.JWK
 import dev.zilath.verifier.core.ClaimPathSegment
+import dev.zilath.verifier.core.CredentialFormat
 import dev.zilath.verifier.core.CredentialVerifier
 import dev.zilath.verifier.core.DisclosedClaims
 import dev.zilath.verifier.core.InternalZilathApi
@@ -196,7 +197,13 @@ class MdocCredentialVerifier internal constructor(
     ): TrustDecision.Trusted {
         val chain = document.issuerCertificateChain.map { Base64.getEncoder().encodeToString(it) }
         // An mdoc names its issuer by the certificates alone.
-        val issuer = IssuerTrustInput(issuer = null, keyId = null, certificateChain = chain)
+        val issuer =
+            IssuerTrustInput(
+                issuer = null,
+                keyId = null,
+                certificateChain = chain,
+                format = CredentialFormat.MDOC,
+            )
         return when (val decision = trustEvaluator.evaluate(issuer)) {
             is TrustDecision.Trusted -> decision
             // The one detail this module does not write itself.
