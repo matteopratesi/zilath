@@ -59,9 +59,15 @@ internal object FullHeapSweep : Runnable {
     @Volatile
     private var runs = 0
 
+    @Volatile
+    private var filled = false
+
     override fun run() {
         runs++
-        if (runs == 1) throw fillHeap()
+        if (runs > 1) return
+        val raised = fillHeap()
+        filled = true
+        throw raised
     }
 
     private fun fillHeap(): OutOfMemoryError {
@@ -83,7 +89,7 @@ internal object FullHeapSweep : Runnable {
     @JvmStatic
     fun main(args: Array<String>) {
         val handle = SharedDaemonSweepScheduler("zilath-full-heap-sweeper").schedule(Duration.ofMillis(PERIOD), this)
-        while (runs == 0) Thread.sleep(PERIOD)
+        while (!filled) Thread.sleep(PERIOD)
         Thread.sleep(FULL_FOR)
         // Element by element: a library call met for the first time would allocate to be linked.
         for (index in 0 until held) hoard[index] = null
