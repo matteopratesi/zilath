@@ -24,6 +24,11 @@ import dev.zilath.verifier.core.TrustDecision
 import dev.zilath.verifier.mdoc.MdocFixtures.resource
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x509.AuthorityKeyIdentifier
+import org.bouncycastle.asn1.x509.GeneralName
+import org.bouncycastle.asn1.x509.GeneralNames
+import org.bouncycastle.asn1.x509.KeyPurposeId
 import org.junit.jupiter.api.Test
 import java.security.interfaces.ECPublicKey
 import java.time.Clock
@@ -524,6 +529,93 @@ class X509TrustEvaluatorTest {
         assertTrusted(evaluator(root).evaluate(input(long)))
     }
 
+    private fun listed(vararg entries: Pair<TestCertificate, Set<String>?>) =
+        entries.map { X509TrustAnchor(it.first.certificate, it.second) }
+
+    /** The types [anchors] give the issuer of [chain], whatever the order they are listed in. */
+    private fun typesOf(
+        anchors: List<X509TrustAnchor>,
+        vararg chain: TestCertificate,
+    ): Set<String>? {
+        val both = listOf(anchors, anchors.reversed())
+        val types = both.map { trusted(X509TrustEvaluator(it, clock).evaluate(input(*chain))).credentialTypes }
+        assertThat(types[0]).isEqualTo(types[1])
+        return types[0]
+    }
+
+    @Test
+    fun `the types of every anchor that vouches are added together`() {
+        val anchors = listed(intermediate to setOf("a"), root to setOf("b"))
+        assertThat(typesOf(anchors, signer, intermediate)).containsExactlyInAnyOrder("a", "b")
+        assertThat(typesOf(anchors, signer, intermediate, root)).containsExactlyInAnyOrder("a", "b")
+        assertThat(typesOf(listed(intermediate to setOf("a"), root to null), signer, intermediate)).isNull()
+        assertThat(typesOf(listed(intermediate to null, root to setOf("b")), signer, intermediate)).isNull()
+    }
+
+    @Test
+    fun `an entry for a signer whose CA is listed adds trust and takes none away`() {
+        val fewer = listed(signer to setOf("a"), intermediate to setOf("b"))
+        assertThat(typesOf(fewer, signer, intermediate)).containsExactlyInAnyOrder("a", "b")
+        val none = listed(signer to emptySet(), intermediate to setOf("b"))
+        assertThat(typesOf(none, signer, intermediate)).containsExactly("b")
+        assertThat(typesOf(listed(signer to null, intermediate to setOf("b")), signer, intermediate)).isNull()
+    }
+
+    @Test
+    fun `an anchor that has expired or does not allow the path adds no types to another's`() {
+        val expired = TestPki.certificate("Expired", notAfter = Instant.parse("2026-06-01T00:00:00Z"))
+        val limited = listed(limitedRoot to setOf("limited"), belowLimited to setOf("a"), expired to null)
+        assertThat(typesOf(limited, signerBelowLimited, belowLimited)).containsExactly("a")
+    }
+
+    /** A key identifier, which is only a label, and the form that names a certificate by issuer and serial. */
+    private fun akid(
+        keyId: ByteArray,
+        of: TestCertificate,
+    ) = AuthorityKeyIdentifier(
+        keyId,
+        GeneralNames(GeneralName(X500Name.getInstance(of.certificate.issuerX500Principal.encoded))),
+        of.certificate.serialNumber,
+    )
+
+    @Test
+    fun `a CA renewed with its key is found when the signer names the old certificate by its serial`() {
+        val keys = TestPki.keyPair()
+        val keyId = byteArrayOf(1)
+        val old = TestPki.certificate("Renewed root", keys = keys, subjectKeyId = keyId)
+        val renewed = TestPki.certificate("Renewed root", keys = keys, subjectKeyId = keyId)
+        val leaf = TestPki.certificate("Leaf", issuer = old, ca = false, authorityKeyId = akid(keyId, old))
+        assertTrusted(evaluator(renewed).evaluate(input(leaf)))
+        assertTrusted(evaluator(renewed).evaluate(input(leaf, old)))
+        assertTrusted(evaluator(old).evaluate(input(leaf)))
+    }
+
+    @Test
+    fun `a CA renewed with its key is found when its key identifier changed`() {
+        val keys = TestPki.keyPair()
+        val old = TestPki.certificate("Renewed root", keys = keys, subjectKeyId = byteArrayOf(1))
+        val renewed = TestPki.certificate("Renewed root", keys = keys, subjectKeyId = byteArrayOf(2))
+        val leaf =
+            TestPki.certificate(
+                "Leaf",
+                issuer = old,
+                ca = false,
+                authorityKeyId = AuthorityKeyIdentifier(byteArrayOf(1)),
+            )
+        assertTrusted(evaluator(renewed).evaluate(input(leaf)))
+        assertTrusted(evaluator(renewed).evaluate(input(leaf, old)))
+        // The name of the anchor is not enough: its key must have signed the certificate.
+        val other = TestPki.certificate("Renewed root", subjectKeyId = byteArrayOf(1))
+        assertUntrusted(evaluator(other).evaluate(input(leaf)))
+    }
+
+    @Test
+    fun `the extended key usage is not looked at, even when it is critical and of another purpose`() {
+        val web =
+            TestPki.certificate("Web", issuer = root, ca = false, criticalUsage = KeyPurposeId.id_kp_serverAuth)
+        assertTrusted(evaluator(root).evaluate(input(web)))
+    }
+
     @Test
     fun `an empty list trusts nobody`() {
         val none = X509TrustEvaluator(emptyList(), clock)
@@ -541,7 +633,7 @@ class X509TrustEvaluatorTest {
     }
 
     @Test
-    fun `the anchor that decided gives the types, not another`() {
+    fun `an anchor that does not vouch for the chain adds no types`() {
         val otherRoot = TestPki.certificate("Other root")
         val evaluator =
             X509TrustEvaluator(

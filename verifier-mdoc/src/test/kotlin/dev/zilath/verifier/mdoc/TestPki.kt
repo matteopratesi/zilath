@@ -18,12 +18,17 @@ package dev.zilath.verifier.mdoc
 
 import org.bouncycastle.asn1.DERNull
 import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x509.AuthorityKeyIdentifier
 import org.bouncycastle.asn1.x509.BasicConstraints
+import org.bouncycastle.asn1.x509.ExtendedKeyUsage
 import org.bouncycastle.asn1.x509.Extension
 import org.bouncycastle.asn1.x509.GeneralName
 import org.bouncycastle.asn1.x509.GeneralSubtree
+import org.bouncycastle.asn1.x509.KeyPurposeId
 import org.bouncycastle.asn1.x509.KeyUsage
 import org.bouncycastle.asn1.x509.NameConstraints
+import org.bouncycastle.asn1.x509.SubjectKeyIdentifier
+import org.bouncycastle.cert.X509v3CertificateBuilder
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.jce.provider.BouncyCastleProvider
@@ -68,6 +73,8 @@ internal object TestPki {
      * NameConstraints extension that permits only that subtree; [malformedNameConstraints]
      * puts one that is not a NameConstraints at all. [signatureAlgorithm] is the one the
      * certificate is signed with, SHA-256 with the signer's key unless told otherwise.
+     * [subjectKeyId] and [authorityKeyId] make the two key identifier extensions, and
+     * [criticalUsage] a critical extended key usage of that purpose alone.
      */
     @Suppress("LongParameterList") // test factory: every parameter is an independent, defaulted axis
     fun certificate(
@@ -82,6 +89,9 @@ internal object TestPki {
         permittedSubtree: String? = null,
         malformedNameConstraints: Boolean = false,
         signatureAlgorithm: String? = null,
+        subjectKeyId: ByteArray? = null,
+        authorityKeyId: AuthorityKeyIdentifier? = null,
+        criticalUsage: KeyPurposeId? = null,
     ): TestCertificate {
         val subjectName = X500Name(subject)
         val signer = issuer?.keys ?: keys
@@ -101,6 +111,7 @@ internal object TestPki {
             builder.addExtension(Extension.nameConstraints, true, NameConstraints(arrayOf(subtree), null))
         }
         if (malformedNameConstraints) builder.addExtension(Extension.nameConstraints, false, DERNull.INSTANCE)
+        builder.addIdentifiers(subjectKeyId, authorityKeyId, criticalUsage)
         val usage = if (ca) KeyUsage.keyCertSign else KeyUsage.digitalSignature
         builder.addExtension(Extension.keyUsage, true, KeyUsage(usage))
         val algorithm =
@@ -110,5 +121,15 @@ internal object TestPki {
         if (algorithm.endsWith("MGF1")) contentSigner.setProvider(BouncyCastleProvider())
         val holder = builder.build(contentSigner.build(signer.private))
         return TestCertificate(JcaX509CertificateConverter().getCertificate(holder), keys)
+    }
+
+    private fun X509v3CertificateBuilder.addIdentifiers(
+        subjectKeyId: ByteArray?,
+        authorityKeyId: AuthorityKeyIdentifier?,
+        criticalUsage: KeyPurposeId?,
+    ) {
+        subjectKeyId?.let { addExtension(Extension.subjectKeyIdentifier, false, SubjectKeyIdentifier(it)) }
+        authorityKeyId?.let { addExtension(Extension.authorityKeyIdentifier, false, it) }
+        criticalUsage?.let { addExtension(Extension.extendedKeyUsage, true, ExtendedKeyUsage(it)) }
     }
 }
