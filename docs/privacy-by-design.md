@@ -83,8 +83,10 @@ survive between the wallet's POST and your application's read of `awaitOutcome`,
 those are two separate HTTP exchanges.
 
 For a rejection what persists is the reason code **and `detail`**, for the same lifetime.
-Every `detail` this library writes is a fixed phrase, with one exception worth knowing: if
-you supply your own `TrustEvaluator`, the text your implementation puts in
+Every `detail` this library writes is a fixed phrase, with two exceptions worth knowing. When a
+`metadata_policy` refuses an issuer, `FederationTrustEvaluator` adds the entity type and the
+parameter, read from statements already verified and cut to 48 characters each: never a value.
+And if you supply your own `TrustEvaluator`, the text your implementation puts in
 `TrustDecision.Untrusted(reason)` becomes the `detail` — cut to 200 characters, control
 characters and line separators replaced, otherwise as written — and is stored with the
 transaction. So is whatever your own `CredentialVerifier`, if you replace the library's,

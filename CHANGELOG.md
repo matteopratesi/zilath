@@ -19,15 +19,16 @@ The low findings of the review 0.6.0 came out of. Some of it refuses more, some 
   of the starter's `Federation`. Kotlin sources that call these constructors compile as they did;
   Java sources have to pass the new parameters, and binaries do not link.
 - **The request, response and same-device callback bases have to be `https` URLs** with a host, a
-  normalized path and no user, query, fragment or final slash. Plain `http` is taken for the
-  loopback only (`localhost`, `127.0.0.1`, `[::1]`): elsewhere, the local network included, the
-  presentation would travel in clear. A callback of the form `myapp://` is refused because any app
-  can register the same scheme, receive the `response_code` and read the outcome with it: a native
-  app takes an `https` link it has claimed (Android App Links, iOS Universal Links).
-- **A relying party configuration that would fail at every use no longer starts**: a blank client id,
-  a key whose `key_ops` rule out what it is for, a `statementValidity` over 3650 days. And the entity
-  configuration is not built with a federation key that is one of the protocol keys or shares a `kid`
-  with one.
+  port from 1 to 65535 when one is given, a normalized path and no user, query, fragment or final
+  slash. Plain `http` is taken for the loopback only (`localhost`, `127.0.0.1`, `[::1]`): elsewhere,
+  the local network included, the presentation would travel in clear. A callback of the form
+  `myapp://` is refused because any app can register the same scheme, receive the `response_code`
+  and read the outcome with it: a native app takes an `https` link it has claimed (Android App
+  Links, iOS Universal Links).
+- **A relying party configuration that would fail at every use no longer starts**: a blank client
+  id, a key whose `key_ops` rule out what it is for, a federation entity id with a port outside 1 to
+  65535, a `statementValidity` over 3650 days. And the entity configuration is not built with a
+  federation key that is one of the protocol keys or shares a `kid` with one.
 - **A DCQL query with a member OpenID4VP 1.0 does not define is refused** when `PresentationRequest`
   is built, by the name of the member. A misspelled `values` was signed, ignored by the wallet and
   never checked. Refused too: `intent_to_retain` outside an mdoc query, and a credential query id
@@ -133,6 +134,8 @@ The low findings of the review 0.6.0 came out of. Some of it refuses more, some 
   both formats.
 - `policyUri`, `logoUri` and `tosUri`, and `zilath.openid4vp.federation.policy-uri`, `logo-uri` and
   `tos-uri`: `https` URLs published in `federation_entity`. IT-Wallet 1.4.7 requires the first two.
+- `RpFederationConfig.MAX_STATEMENT_VALIDITY`; and in the starter the bean `openId4VpMultipartFilter`,
+  which a bean of the same name replaces.
 
 ### Release
 

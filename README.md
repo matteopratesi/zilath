@@ -73,6 +73,9 @@ dependencies {
 }
 ```
 
+This README, `SECURITY.md` and `docs/` describe the `main` branch: what the release above does not
+have yet is under `[Unreleased]` in the [changelog](CHANGELOG.md).
+
 Artifacts are signed with key
 [`6A20 7A58 428B C47B A9AC 0029 392A BDC1 40E3 041A`](https://keys.openpgp.org/search?q=6A207A58428BC47BA9AC0029392ABDC140E3041A).
 
@@ -190,18 +193,17 @@ fun isOver18(outcome: FlowOutcome): Boolean =
         (outcome.claims.claims["eu.europa.ec.av.1"] as? JsonObject)?.get("age_over_18") == JsonPrimitive(true)
 ```
 
-The endpoint is the application's: a `POST` to `/age/response/{id}` with a form body, which goes
-to `flow.handleWalletResponse(TransactionId(id), DirectPostBody(form))`. If the application takes no
+The endpoint is the application's: a `POST` to `/age/response/{id}` with a form body, which goes to
+`flow.handleWalletResponse(TransactionId(id), DirectPostBody(form))`. If the application takes no
 file uploads, set `spring.servlet.multipart.enabled=false`: Spring reads a multipart body before it
-looks at what the endpoint accepts, and the container writes its parts to temporary files (the
-starter refuses one on its own endpoints only). Answer the wallet in
-JSON: 200 and `{}` for `Verified`, whatever the age, and for `WalletErrorAcknowledged`; for
-anything else 400, with a sentence for the user that is always the same, never the `detail`. The
-checkout reads the outcome with `awaitOutcome(started.id, started.pollToken)`.
-`handleWalletResponse` blocks the calling thread until the verification is done, its network
-fetches included where there are any (for SD-JWT VC, trust and status, each bounded by the
-fetcher's total timeout, 10 s by default with `HttpDocumentFetcher`): call it on a thread that
-may block, never on an event loop.
+looks at what the endpoint accepts, and the container writes its parts to temporary files (from
+0.7.0 the starter refuses one, on its own endpoints only). Answer the wallet in JSON: 200 and `{}`
+for `Verified`, whatever the age, and for `WalletErrorAcknowledged`; for anything else 400, with a
+sentence for the user that is always the same, never the `detail`. The checkout reads the outcome
+with `awaitOutcome(started.id, started.pollToken)`. `handleWalletResponse` blocks the calling thread
+until the verification is done, its network fetches included where there are any (for SD-JWT VC,
+trust and status, each bounded by the fetcher's total timeout, 10 s by default with
+`HttpDocumentFetcher`): call it on a thread that may block, never on an event loop.
 
 - **Whom to trust.** Zilath ships no trust list. For AltID the guide "Technical Integration:
   AltID" prints the issuer certificates, one for its test environment and one for production
@@ -217,8 +219,9 @@ may block, never on an event loop.
   inject it by name (`@Qualifier`). As a plain bean it is a `VerificationFlow` like any other, and
   the starter would step back and serve its own endpoints with it. Build its verifier and its
   trust evaluator inside that method too: as plain beans they can end up, with no error, in the
-  starter's flow, which would then refuse every SD-JWT VC or, with a trust evaluator of your own,
-  trust the issuers of the age documents for them. The response path must not be the starter's
+  starter's flow, which would then refuse every SD-JWT VC or, with a trust evaluator of your own
+  (in 0.6.0 with `X509TrustEvaluator` too), trust the issuers of the age documents for them. The
+  response path must not be the starter's
   `/openid4vp/response`, and with Spring Security it needs what the wallet endpoints
   [below](#with-spring-security) need.
 
@@ -294,8 +297,9 @@ Why this shape:
 - `/.well-known/openid-federation` is the relying party's entity configuration, which the
   starter serves when `zilath.openid4vp.federation.entity-id` is set (and refuses to start
   if the relying party configuration then has no federation identity). Federations and
-  wallets read it anonymously. IT-Wallet 1.4.7 requires `policy_uri` and `logo_uri` in it: set
-  `federation.policy-uri` and `federation.logo-uri` too.
+  wallets read it anonymously. IT-Wallet 1.4.7 requires `policy_uri` and `logo_uri` in it: from
+  0.7.0, set `federation.policy-uri` and `federation.logo-uri` too; 0.6.0 ignores both without
+  a word.
 
 ## Build
 

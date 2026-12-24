@@ -73,7 +73,9 @@ and does not do, so that nobody copies it for more than it is:
 ## Boundaries the library does not defend
 
 Stated up front, because a boundary you did not know about is the one that gets you. These
-are not bugs; a report about them will be closed with a pointer here.
+are not bugs; a report about them will be closed with a pointer here. This page describes the
+`main` branch: what the last release does otherwise is under `[Unreleased]` in the
+[changelog](CHANGELOG.md).
 
 1. **Network destinations belong to your fetcher.** `FederationFetcher` and
    `StatusListFetcher` receive URLs derived from attacker-influenced content: entity

@@ -144,4 +144,7 @@ Integration: AltID", version 1.0.2.
    `eudi-lib-jvm-sdjwt-kt` 0.13.1: two disclosed array elements with the same primitive value,
    when the value's text is itself canonical unpadded base64url (`"UA"`, `true` or `100`, not
    `"IT"`); and a disclosed element of an array that sits directly inside a plaintext array. No
-   IT-Wallet credential is known to have either shape.
+   IT-Wallet credential is known to have either shape. That library accepts both since 0.14.0,
+   but from that version it also puts the claims back together while it verifies, before the
+   checks Zilath makes on them, and from 0.19.0 it judges dates and key binding by itself, with
+   its own clock. Moving to it means redoing that part of the verifier.
