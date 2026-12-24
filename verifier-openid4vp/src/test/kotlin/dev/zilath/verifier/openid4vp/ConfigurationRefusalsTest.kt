@@ -147,6 +147,25 @@ class ConfigurationRefusalsTest {
                 "https://rp.example/openid4vp/",
                 "https://rp.example/",
                 "https://rp example/openid4vp",
+                "https://rp.example:0/openid4vp",
+                "https://rp.example:65536/openid4vp",
+                "https://rp.example:99999999999/openid4vp",
+                "https://rp.example/a/../openid4vp",
+                "https://rp.example/./openid4vp",
+                "https://rp.example/openid4vp/..",
+                "https://rp.example/%2E%2e/openid4vp",
+                "https://rp.example//openid4vp",
+                "http://[::2]/openid4vp",
+                "HTTP://rp.example/openid4vp",
+                "myapp://callback",
+                "http://my_app.example/openid4vp",
+                "https://user@my_app.example/openid4vp",
+                "https://my_app.example:/openid4vp",
+                "https://my_app.example:99999/openid4vp",
+                "https://my_app.example:port/openid4vp",
+                "https://my%5Fapp_.example/openid4vp",
+                "https://my_app.example//openid4vp",
+                "https://my_app.example/openid4vp?a=b",
             )
         for (url in refused) {
             assertThatIllegalArgumentException().describedAs(url).isThrownBy { endpoints.copy(requestUriBase = url) }
@@ -166,9 +185,29 @@ class ConfigurationRefusalsTest {
                 "https://192.0.2.10/cb",
                 "http://localhost:8080/openid4vp/response",
                 "http://127.0.0.1/cb",
+                "http://[::1]:8080/cb",
+                "HTTPS://rp.example/cb",
+                "HTTP://LocalHost/cb",
+                "https://rp.example:1/cb",
+                "https://rp.example:65535/cb",
+                "https://rp.example/.well-known/a..b/...",
+                "https://my_app.example/cb",
+                "https://my_app.example:8443/cb",
             )
         for (url in accepted) {
             assertThatCode { RpEndpoints(url, url, url) }.describedAs(url).doesNotThrowAnyException()
+        }
+    }
+
+    @Test
+    fun `a federation entity id follows the endpoints for scheme, port and loopback, not for the rest`() {
+        for (accepted in listOf("HTTPS://rp.example", "http://[::1]:8080", "https://rp.example/a/../b")) {
+            assertThatCode { federation().copy(entityId = accepted) }.describedAs(accepted).doesNotThrowAnyException()
+        }
+        for (refused in listOf("https://rp.example:99999", "https://my_app.example")) {
+            assertThatIllegalArgumentException()
+                .describedAs(refused)
+                .isThrownBy { federation().copy(entityId = refused) }
         }
     }
 

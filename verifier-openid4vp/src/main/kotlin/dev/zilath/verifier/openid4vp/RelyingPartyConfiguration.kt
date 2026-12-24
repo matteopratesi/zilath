@@ -30,9 +30,21 @@ import java.time.Duration
 /**
  * The public endpoints the wallet interacts with, without trailing slash.
  *
- * Each is an `https` URL with a host and no user, query or fragment, and does not end in a
- * slash; a path is fine. Plain `http` is taken for `localhost` and `127.0.0.1` only, so that
- * local development needs no TLS terminator. Anything else throws [IllegalArgumentException].
+ * Each is an `https` URL (the scheme in any case) with a host and no user information, query or
+ * fragment. The host is a name, which may contain `_`, or an IP address. A port, when given, is
+ * between 1 and 65535. A path is fine if it does not end in a slash and has no empty, `.` or
+ * `..` segment (`%2E` counts as a dot): a wallet or a proxy would normalize it, and the address
+ * reached would no longer be the one announced.
+ *
+ * Plain `http` is taken for the loopback hosts `localhost`, `127.0.0.1` and `[::1]` only, so
+ * that local development needs no TLS terminator: elsewhere the request, the response and the
+ * response code would travel over a connection that others can read and change.
+ *
+ * A private-use scheme such as `myapp://` is refused, for [sameDeviceCallbackBase] too: any app
+ * can register the same scheme, receive the `response_code` and read the outcome with it. A
+ * native app uses an `https` link it has claimed (Android App Links, iOS Universal Links).
+ *
+ * Anything else throws [IllegalArgumentException].
  */
 data class RpEndpoints(
     /** Base of the request object endpoint: the transaction id is appended as a path segment. */
@@ -65,27 +77,60 @@ data class RpEndpoints(
         name: String,
         url: String,
     ) {
-        val uri = httpsOrLoopbackUri(url)
-        val plain = uri != null && listOf(uri.rawUserInfo, uri.rawQuery, uri.rawFragment).all { it == null }
+        val uri = httpsOrLoopbackUri(url, anyHostName = true)
+        val plain =
+            uri != null &&
+                listOf(uri.rawUserInfo, uri.rawQuery, uri.rawFragment).all { it == null } &&
+                isNormalizedPath(uri.rawPath)
         require(plain && !url.endsWith("/")) {
-            "$name must be an https URL with a host (http for localhost only), " +
-                "with no user, query, fragment or final slash"
+            "$name must be an https URL with a host (plain http for a loopback host only) and a " +
+                "normalized path, with no user, query, fragment or final slash"
         }
     }
 }
 
 /**
- * [url] parsed, when it is an `https` URL with a host, or a plain `http` one for the exact
- * loopback hosts, parsed and not prefix-matched ("http://localhost.evil" must not pass); null
- * otherwise.
+ * [url] parsed, when it is an `https` URL with a host and no impossible port, or a plain `http`
+ * one for the exact loopback hosts, parsed and not prefix-matched ("http://localhost.evil" must
+ * not pass); null otherwise. The scheme and the host are compared without regard to case.
+ *
+ * With [anyHostName], an `https` host `java.net.URI` does not take for one, such as
+ * `my_app.example`, is accepted too: the returned URI then has a null `host`.
  */
-internal fun httpsOrLoopbackUri(url: String): URI? =
+internal fun httpsOrLoopbackUri(
+    url: String,
+    anyHostName: Boolean = false,
+): URI? =
     runCatching { URI(url) }.getOrNull()?.takeIf { uri ->
-        !uri.host.isNullOrBlank() &&
-            (uri.scheme == "https" || (uri.scheme == "http" && uri.host in LOOPBACK_HOSTS))
+        val host = uri.host
+        val https = uri.scheme.equals("https", ignoreCase = true)
+        when {
+            host == null -> anyHostName && https && isHostNameAuthority(uri.rawAuthority)
+            uri.port != -1 && uri.port !in PORTS -> false
+            else -> https || uri.scheme.equals("http", ignoreCase = true) && host.lowercase() in LOOPBACK_HOSTS
+        }
     }
 
-private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1")
+/** Whether [authority] is a host name, `_` included, with at most a valid port: no user information. */
+private fun isHostNameAuthority(authority: String?): Boolean {
+    val match = authority?.let(HOST_NAME_AUTHORITY::matchEntire)
+    val port = match?.groups?.get(1)
+    return match != null && (port == null || port.value.toInt() in PORTS)
+}
+
+/** Whether normalizing [rawPath] would leave its segments as they are. */
+private fun isNormalizedPath(rawPath: String): Boolean =
+    rawPath
+        .split("/")
+        .drop(1)
+        .map { it.replace("%2e", ".", ignoreCase = true) }
+        .none { it in UNNORMALIZED_SEGMENTS }
+
+private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1", "[::1]")
+private const val HIGHEST_PORT = 65_535
+private val PORTS = 1..HIGHEST_PORT
+private val HOST_NAME_AUTHORITY = Regex("[A-Za-z0-9._-]+(?::([0-9]{1,5}))?")
+private val UNNORMALIZED_SEGMENTS = setOf("", ".", "..")
 
 /**
  * A key's `key_ops` (RFC 7517 §4.3), when it has one, must allow what the key is for: one of
