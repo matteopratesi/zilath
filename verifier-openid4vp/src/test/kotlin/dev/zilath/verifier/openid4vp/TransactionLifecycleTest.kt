@@ -191,14 +191,13 @@ class TransactionLifecycleTest : FlowTestSupport() {
     }
 
     @Test
-    fun `an id of another shape than the generated one is served whatever it ends with`() {
+    fun `an id of the older shape is served whatever it ends with`() {
         // Transactions opened before ids carried a digest have 22 characters.
         val generated = checkNotNull(store.get(pidFlow.start(pid).id))
         assertThat(generated.id.value).matches("[A-Za-z0-9_-]{30}")
-        for (id in listOf("AAAAAAAAAAAAAAAAAAAAAA", "tx-1", "x".repeat(31), "." + "x".repeat(29))) {
-            store.put(generated.copy(id = TransactionId(id)))
-            assertThat(pidFlow.requestJwtFor(TransactionId(id))).`as`(id).isNotNull()
-        }
+        val older = TransactionId("AAAAAAAAAAAAAAAAAAAAAA")
+        store.put(generated.copy(id = older))
+        assertThat(pidFlow.requestJwtFor(older)).isNotNull()
     }
 
     @Test

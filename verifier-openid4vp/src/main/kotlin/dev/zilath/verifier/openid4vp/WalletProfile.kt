@@ -64,7 +64,9 @@ interface WalletProfile {
 
     /**
      * Decodes the wallet's authorization response body into the response JSON
-     * (`vp_token`, `state`, ...). Throws a flow rejection on undecodable input.
+     * (`vp_token`, `state`, ...). Throw [MalformedWalletResponseException] on undecodable
+     * input: the response is then rejected as malformed. Whatever else is thrown is taken for
+     * a failure of the verifier and recorded as an internal error.
      * [transactionKey] is the transaction's own encryption key, private half included, or
      * null when the transaction holds none.
      */
@@ -74,6 +76,16 @@ interface WalletProfile {
         transactionKey: ECKey?,
     ): JsonObject
 }
+
+/**
+ * What a [WalletProfile] throws for a response it cannot decode: the flow rejects it as
+ * [RejectionReason.MALFORMED] with a detail of its own. [message] and [cause] are for the
+ * profile's own use; the flow neither records nor logs them.
+ */
+class MalformedWalletResponseException(
+    message: String? = null,
+    cause: Throwable? = null,
+) : RuntimeException(message, cause)
 
 /**
  * IT-Wallet v1.4.x (docs/spec-version.md): `direct_post.jwt` is MANDATORY — the response

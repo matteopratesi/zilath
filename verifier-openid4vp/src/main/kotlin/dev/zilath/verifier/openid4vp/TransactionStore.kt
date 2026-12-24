@@ -51,6 +51,16 @@ import java.time.Instant
  *    still HOLDS is the store's, though: the flow redacts it only when it next touches the
  *    transaction (see [Transaction]), so a store that keeps expired entries should redact
  *    them at [Transaction.expiresAt], as the in-memory one does, or remove them then.
+ * 7. **Failures.** A call that throws may leave the nonce spent, so retry transient faults
+ *    inside the store. Of what the flow calls, it retries one: the [compareAndUpdate] that
+ *    records an outcome, 3 attempts in all a few milliseconds apart, whether or not the failed
+ *    one had committed. If all of them throw, or any other call does, the exception reaches
+ *    whoever called the flow; a transaction whose nonce was consumed then stays
+ *    [TransactionState.PRESENTED], without an outcome, until it expires.
+ *
+ * The id that [get] and [compareAndUpdate] are given comes from the URL of a request nobody
+ * has authenticated. The flows pass on only ids of the shapes they generate, 30 base64url
+ * characters or the 22 of older transactions; such an id may still name no entry.
  *
  * Ids are compared exactly, case and trailing spaces included: a database column with a
  * case-insensitive collation does not. And bound the entries: whoever reaches the page that
@@ -67,14 +77,14 @@ import java.time.Instant
  * its client id and response URI base: to it an id the other generated is unknown and left as
  * it is. The digest is made of public values and is not a secret or an authenticator. It does
  * not tell apart two flows with the same client id and response URI base: either completes the
- * other's transactions, under its own trust and status rules. Nor is an id of another shape
- * than the generated one judged by it, such as one opened before ids carried the digest. Every
- * node serving one flow must be configured with the same two values.
+ * other's transactions, under its own trust and status rules. Nor is an id opened before ids
+ * carried the digest judged by it. Every node serving one flow must be configured with the same
+ * two values.
  *
  * `TransactionStoreContractTest` checks properties 1 to 5 against one instance of the store: a
  * store that is atomic, or up to date, only inside one node passes it, so test properties 2 and 4
  * across two nodes yourself. It does not check retention, which a generic
- * test cannot observe without waiting on the store's own clock. Extend it with a factory for
+ * test cannot observe without waiting on the store's own clock, nor how the store fails. Extend it with a factory for
  * your store and run it. It is in the Zilath repository, in the test fixtures of
  * `verifier-openid4vp` (`src/testFixtures`), and NOT on Maven Central, where test fixtures
  * are not published: copy it into your tests — it needs only JUnit 5 and AssertJ — or build
@@ -120,7 +130,7 @@ interface TransactionStore {
  * carrying a PRESENTATION: in any other state the nonce has already been spent and the
  * submission is rejected as a replay.
  *
- * Wallet ERROR responses are the documented exception — they are acknowledged whatever the
+ * Wallet ERROR responses sent in clear are the documented exception — acknowledged whatever the
  * state, because an error grants nothing and OpenID4VP requires the acknowledgement
  * (§8.2). An already recorded outcome is never overwritten by one.
  */

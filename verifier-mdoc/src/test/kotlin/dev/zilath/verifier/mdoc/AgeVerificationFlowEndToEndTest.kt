@@ -30,6 +30,7 @@ import dev.zilath.verifier.openid4vp.PresentationRequest
 import dev.zilath.verifier.openid4vp.Transaction
 import dev.zilath.verifier.openid4vp.TransactionId
 import dev.zilath.verifier.openid4vp.TransactionState
+import dev.zilath.verifier.openid4vp.TransactionStore
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -61,10 +62,11 @@ class AgeVerificationFlowEndToEndTest {
     private fun flow(
         responseUriBase: String,
         anchors: List<X509TrustAnchor>,
+        transactions: TransactionStore = store,
     ) = AgeVerificationFlow(
         AgeVerificationConfiguration(responseUriBase, X509TrustEvaluator(anchors, clock)),
         MdocCredentialVerifier(),
-        store,
+        transactions,
         clock,
     )
 
@@ -72,7 +74,9 @@ class AgeVerificationFlowEndToEndTest {
      * The transaction is put in the store as the flow would have written it, with the id and the
      * nonce AltID answered. `state` is the one thing not as received: the server that captured the
      * response had a value of its own there, and this flow has the transaction id. No signature
-     * covers it.
+     * covers it. That id is the capture server's, of a shape no flow generates, and the signed
+     * response URI ends with it: the response is posted under an id of the generated shape, and
+     * the store finds the transaction under it.
      */
     @Test
     fun `what AltID sent is accepted by the flow, once`() {
@@ -95,11 +99,12 @@ class AgeVerificationFlowEndToEndTest {
             ),
         )
         val issuer = X509TrustAnchor.fromPem(resource("trust/altid-test-issuer.pem"), setOf(DOC_TYPE))
-        val flow = flow(responseUri.substringBeforeLast('/'), issuer)
+        val posted = TransactionId("A".repeat(30))
+        val flow = flow(responseUri.substringBeforeLast('/'), issuer, aliasing(posted, id))
         val body = DirectPostBody(mapOf("vp_token" to received.getValue("vp_token"), "state" to id.value))
 
-        assertAge(flow.handleWalletResponse(id, body).outcome, ofAge = true)
-        assertThat((flow.handleWalletResponse(id, body).outcome as FlowOutcome.Rejected).reason)
+        assertAge(flow.handleWalletResponse(posted, body).outcome, ofAge = true)
+        assertThat((flow.handleWalletResponse(posted, body).outcome as FlowOutcome.Rejected).reason)
             .isEqualTo(RejectionReason.REPLAY)
     }
 
@@ -141,6 +146,21 @@ class AgeVerificationFlowEndToEndTest {
         val moved = DirectPostBody(forTheFirst.parameters + ("state" to second.id.value))
         assertThat((flow.handleWalletResponse(second.id, moved).outcome as FlowOutcome.Rejected).reason)
             .isEqualTo(RejectionReason.INVALID_KEY_BINDING)
+    }
+
+    /** The store, answering for [kept] when it is asked for [alias]. */
+    private fun aliasing(
+        alias: TransactionId,
+        kept: TransactionId,
+    ) = object : TransactionStore by store {
+        private fun resolve(id: TransactionId) = if (id == alias) kept else id
+
+        override fun get(id: TransactionId) = store.get(resolve(id))
+
+        override fun compareAndUpdate(
+            id: TransactionId,
+            update: (Transaction) -> Transaction,
+        ) = store.compareAndUpdate(resolve(id), update)
     }
 
     /** As the README has it. */

@@ -97,8 +97,8 @@ interface VerificationFlow {
      * [awaitOutcome] then reports only for the first response to an open transaction, and
      * only cross-device or after the same-device return: a replay or a later error is
      * answered for itself while the checkout keeps reading the first outcome; an error
-     * posted after expiry is acknowledged while the checkout reads what expiry left (see
-     * [FlowOutcome]); and a same-device outcome reads [FlowOutcome.Pending] until the
+     * sent in clear after expiry is acknowledged while the checkout reads what expiry left
+     * (see [FlowOutcome]); and a same-device outcome reads [FlowOutcome.Pending] until the
      * user-agent returns.
      *
      * The result also carries what the acknowledgement to the wallet needs: for a
