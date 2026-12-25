@@ -74,7 +74,7 @@ and does not do, so that nobody copies it for more than it is:
 
 Stated up front, because a boundary you did not know about is the one that gets you. These
 are not bugs; a report about them will be closed with a pointer here. This page describes the
-`main` branch: what the last release does otherwise is under `[Unreleased]` in the
+`main` branch: what the last release does otherwise, if anything, is under `[Unreleased]` in the
 [changelog](CHANGELOG.md).
 
 1. **Network destinations belong to your fetcher.** `FederationFetcher` and
@@ -341,8 +341,8 @@ replayed or borrowed credential came out as `Verified`: shown from one end to th
 IT-Wallet credentials, with the starter, the federation and the status lists connected, and piece by
 piece for age verification. Over a hundred findings were confirmed, three of them high, all in the
 document fetcher: a stranger could keep verifications from completing, or burn CPU. The high and the
-medium ones are fixed in 0.6.0, the low ones there or in the version after it; what was left as it
-is, is stated where it applies, here, in `docs/privacy-by-design.md` or in
+medium ones are fixed in 0.6.0, the low ones there or in 0.7.0; what was left as it is, is stated
+where it applies, here, in `docs/privacy-by-design.md` or in
 `docs/note-divergenze.md`.
 
 The reports themselves are working notes and are not published. **None of the five was

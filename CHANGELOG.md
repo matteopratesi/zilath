@@ -8,16 +8,22 @@ Until 1.0.0 the public API may change between minor versions. Anything that chan
 verifier accepts or rejects is called out explicitly, because that is the kind of change
 that can silently let something through.
 
-## [Unreleased]
+## [0.7.0] — 2026-12-25
 
 The low findings of the review 0.6.0 came out of. Some of it refuses more, some less.
+
+A minor, not a patch: code compiled against 0.6.0 must be recompiled, and a configuration it
+accepted may be refused at startup (**Breaking**). Whoever trusts issuers for SD-JWT VC credentials
+should move to this release: in 0.6.0 one of them could keep a thread busy for over 20 seconds with
+a 16 KB presentation (**Security**).
 
 ### Breaking
 
 - New last parameters, each with a default: `decisionCacheTime` of `FederationTrustEvaluator`,
   `format` of `IssuerTrustInput`, and `policyUri`, `logoUri` and `tosUri` of `RpFederationConfig` and
   of the starter's `Federation`. Kotlin sources that call these constructors compile as they did;
-  Java sources have to pass the new parameters, and binaries do not link.
+  Java sources, and calls through a saved reference such as `::IssuerTrustInput`, have to pass the
+  new parameters, and binaries do not link.
 - **The request, response and same-device callback bases have to be `https` URLs** with a host, a
   port from 1 to 65535 when one is given, a normalized path and no user, query, fragment or final
   slash. Plain `http` is taken for the loopback only (`localhost`, `127.0.0.1`, `[::1]`): elsewhere,
@@ -59,11 +65,13 @@ The low findings of the review 0.6.0 came out of. Some of it refuses more, some 
 - **An excluded name written with its trailing dot**, `host.example.com.`, no longer gets past
   `naming_constraints`.
 - **In an SD-JWT VC**: a key binding whose `exp` is past or whose `nbf` is to come by more than
-  `keyBindingMaxAge`; a `cnf.jwk` published with its private part, with which anyone could sign; a
-  claim to hand over that still holds a `_sd` or a `...` member (`DISCLOSURE_TAMPERED`); an RSA
-  signature shorter than the key's modulus, whichever security provider the JVM has first; a digest
-  that stands twice, also in an array directly inside another (`DISCLOSURE_TAMPERED`): repeated at
-  each level, 16 KB from an issuer trusted for the type kept a thread busy for over 20 seconds.
+  `keyBindingMaxAge`, or with either not a plausible date, such as one in milliseconds; a `cnf.jwk`
+  published with its private part, with which anyone could sign; a claim to hand over that still
+  holds a `_sd` or a `...` member (`DISCLOSURE_TAMPERED`); a payload that starts with a byte order
+  mark; an RSA signature shorter than the key's modulus, whichever security provider the JVM has
+  first; a digest that stands twice, also in an array directly inside another
+  (`DISCLOSURE_TAMPERED`): repeated at each level, 16 KB from an issuer trusted for the type kept a
+  thread busy for over 20 seconds.
 - **In an mdoc**: a map key that is a string of indefinite length, which could hide one name behind
   another; below a listed CA, a certificate signed with MD2, MD4, MD5 or SHA-1 or with an RSA key
   under 2048 bits, whatever the JVM's security properties say; a chain entry that is not DER. One
