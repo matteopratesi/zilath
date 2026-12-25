@@ -86,7 +86,8 @@ through.
 
 Coming from **0.6.0**: recompile. `FederationTrustEvaluator`, `IssuerTrustInput`,
 `RpFederationConfig` and the starter's `Federation` gained parameters, each with a default:
-Kotlin sources compile as they did, Java sources have to pass them, and binaries do not link.
+Kotlin sources that call the constructors compile as they did, Java sources have to pass the new
+parameters, as does a saved reference such as `::IssuerTrustInput`, and binaries do not link.
 A configuration that 0.6.0 took can now stop the application at startup: a request, response or
 callback base that is not `https` (plain `http` is taken for the loopback only, `myapp://` never),
 a blank client id, a key whose `key_ops` rule out its use. A DCQL query with a member OpenID4VP

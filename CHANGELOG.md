@@ -22,7 +22,8 @@ a 16 KB presentation (**Security**).
 - New last parameters, each with a default: `decisionCacheTime` of `FederationTrustEvaluator`,
   `format` of `IssuerTrustInput`, and `policyUri`, `logoUri` and `tosUri` of `RpFederationConfig` and
   of the starter's `Federation`. Kotlin sources that call these constructors compile as they did;
-  Java sources have to pass the new parameters, and binaries do not link.
+  Java sources, and calls through a saved reference such as `::IssuerTrustInput`, have to pass the
+  new parameters, and binaries do not link.
 - **The request, response and same-device callback bases have to be `https` URLs** with a host, a
   port from 1 to 65535 when one is given, a normalized path and no user, query, fragment or final
   slash. Plain `http` is taken for the loopback only (`localhost`, `127.0.0.1`, `[::1]`): elsewhere,
